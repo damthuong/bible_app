@@ -10,6 +10,7 @@ import 'package:mobile_app/services/gemini_client.dart';
 import 'package:mobile_app/services/knowledge_pack_service.dart';
 import 'package:mobile_app/services/offline_download_manager.dart';
 import 'package:mobile_app/ui/reader/reader_screen.dart';
+import 'package:sqflite/sqflite.dart';
 
 /// Offline Knowledge Pack, Bible chapter cache, and reader preferences screen.
 class OfflineSettingsScreen extends StatefulWidget {
@@ -27,6 +28,7 @@ class OfflineSettingsScreen extends StatefulWidget {
     required this.onThemeModeChanged,
     this.pickKnowledgePackFile,
     this.isActive = true,
+    this.packManifestUrl,
   });
 
   final KnowledgePackService knowledgePackService;
@@ -41,6 +43,16 @@ class OfflineSettingsScreen extends StatefulWidget {
   final ValueChanged<ThemeMode> onThemeModeChanged;
   final Future<String?> Function()? pickKnowledgePackFile;
   final bool isActive;
+  final String? packManifestUrl;
+
+  static String? _defaultPackManifestUrl() {
+    var base = GeminiClient.defaultProxyUrl.trim();
+    while (base.endsWith('/')) {
+      base = base.substring(0, base.length - 1);
+    }
+    if (base.isEmpty) return null;
+    return '$base/pack/manifest.json';
+  }
 
   @override
   State<OfflineSettingsScreen> createState() => _OfflineSettingsScreenState();
@@ -51,8 +63,18 @@ class _OfflineSettingsScreenState extends State<OfflineSettingsScreen> {
 
   KnowledgePackStatus? _packStatus;
   bool _isPackBusy = false;
+  bool _isDownloadingPack = false;
   double? _packDownloadProgress;
   String? _packMessage;
+  String? _packError;
+
+  String? get _effectivePackManifestUrl {
+    final raw =
+        (widget.packManifestUrl ?? OfflineSettingsScreen._defaultPackManifestUrl())
+            ?.trim();
+    if (raw == null || raw.isEmpty) return null;
+    return raw;
+  }
 
   List<BibleVersion> _versions = List.of(ReaderController.defaultVersions);
   String _selectedVersion = ReaderController.defaultVersions.first.code;
@@ -98,12 +120,19 @@ class _OfflineSettingsScreenState extends State<OfflineSettingsScreen> {
   }
 
   Future<void> _refreshAll() async {
-    final pack = await widget.knowledgePackService.getStatus();
     if (!mounted) return;
-    setState(() {
-      _packStatus = pack;
-    });
+    try {
+      final pack = await widget.knowledgePackService.getStatus();
+      if (!mounted) return;
+      setState(() {
+        _packStatus = pack;
+      });
+    } on DatabaseException {
+      return;
+    }
+    if (!mounted) return;
     await _loadVersions();
+    if (!mounted) return;
     await _refreshVersionStats();
   }
 
@@ -123,19 +152,36 @@ class _OfflineSettingsScreenState extends State<OfflineSettingsScreen> {
   }
 
   Future<void> _refreshVersionStats() async {
-    final count = await widget.readerDb.countCachedChapters(_selectedVersion);
-    final books = await widget.readerDb.getBooks(_selectedVersion);
     if (!mounted) return;
-    setState(() {
-      _cachedChaptersCount = count;
-      _books = books;
-      if (_books.isNotEmpty &&
-          !_books.any((b) => b.slug == _selectedBookSlug)) {
-        _selectedBookSlug = _books.first.slug;
-      } else if (_books.isEmpty) {
-        _selectedBookSlug = null;
-      }
-    });
+    try {
+      final count = await widget.readerDb.countCachedChapters(_selectedVersion);
+      if (!mounted) return;
+      final books = await widget.readerDb.getBooks(_selectedVersion);
+      if (!mounted) return;
+      setState(() {
+        _cachedChaptersCount = count;
+        _books = books;
+        if (_books.isNotEmpty &&
+            !_books.any((b) => b.slug == _selectedBookSlug)) {
+          _selectedBookSlug = _books.first.slug;
+        } else if (_books.isEmpty) {
+          _selectedBookSlug = null;
+        }
+      });
+    } on DatabaseException {
+      // Ignore database_closed races during widget teardown.
+    }
+  }
+
+  Future<void> _downloadOnlinePack(String manifestUrl) async {
+    final uri = Uri.tryParse(manifestUrl.trim());
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
+      setState(() {
+        _packError = 'URL manifest gói tri thức không hợp lệ.';
+      });
+      return;
+    }
+    await _runPackDownload(uri, showSnackBarOnSuccess: true);
   }
 
   Future<void> _downloadPackFromManifest() async {
@@ -143,14 +189,21 @@ class _OfflineSettingsScreenState extends State<OfflineSettingsScreen> {
     final uri = Uri.tryParse(raw);
     if (uri == null || !uri.hasScheme) {
       setState(() {
-        _packMessage = 'Vui lòng nhập URL manifest.json hợp lệ.';
+        _packError = 'Vui lòng nhập URL manifest.json hợp lệ.';
       });
       return;
     }
+    await _runPackDownload(uri, showSnackBarOnSuccess: false);
+  }
 
+  Future<void> _runPackDownload(
+    Uri uri, {
+    required bool showSnackBarOnSuccess,
+  }) async {
     setState(() {
-      _isPackBusy = true;
+      _isDownloadingPack = true;
       _packDownloadProgress = 0.0;
+      _packError = null;
       _packMessage = null;
     });
     try {
@@ -165,16 +218,25 @@ class _OfflineSettingsScreenState extends State<OfflineSettingsScreen> {
       if (!mounted) return;
       setState(() {
         _packStatus = status;
-        _isPackBusy = false;
+        _isDownloadingPack = false;
         _packDownloadProgress = null;
+        _packError = null;
         _packMessage = 'Đã tải và cài đặt gói tri thức thành công.';
       });
-    } catch (e) {
+      if (showSnackBarOnSuccess) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Đã tải và cài đặt gói tri thức thành công.'),
+          ),
+        );
+      }
+    } catch (_) {
       if (!mounted) return;
       setState(() {
-        _isPackBusy = false;
+        _isDownloadingPack = false;
         _packDownloadProgress = null;
-        _packMessage = 'Không thể tải gói tri thức: $e';
+        _packError =
+            'Không thể tải gói tri thức. Vui lòng kiểm tra kết nối mạng và thử lại.';
       });
     }
   }
@@ -193,6 +255,7 @@ class _OfflineSettingsScreenState extends State<OfflineSettingsScreen> {
 
     setState(() {
       _isPackBusy = true;
+      _packError = null;
       _packMessage = null;
     });
     try {
@@ -201,13 +264,14 @@ class _OfflineSettingsScreenState extends State<OfflineSettingsScreen> {
       setState(() {
         _packStatus = status;
         _isPackBusy = false;
+        _packError = null;
         _packMessage = 'Đã nhập gói tri thức từ máy thành công.';
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _isPackBusy = false;
-        _packMessage = 'Tệp gói tri thức không hợp lệ: $e';
+        _packError = 'Tệp gói tri thức không hợp lệ: $e';
       });
     }
   }
@@ -215,6 +279,7 @@ class _OfflineSettingsScreenState extends State<OfflineSettingsScreen> {
   Future<void> _deletePack() async {
     setState(() {
       _isPackBusy = true;
+      _packError = null;
       _packMessage = null;
     });
     await widget.knowledgePackService.deletePack();
@@ -223,6 +288,7 @@ class _OfflineSettingsScreenState extends State<OfflineSettingsScreen> {
     setState(() {
       _packStatus = status;
       _isPackBusy = false;
+      _packError = null;
       _packMessage = 'Đã xóa gói tri thức.';
     });
   }
@@ -238,10 +304,13 @@ class _OfflineSettingsScreenState extends State<OfflineSettingsScreen> {
         versionCode: _selectedVersion,
       );
       if (fetched.isNotEmpty) {
+        if (!mounted) return const [];
         await widget.readerDb.saveBooks(_selectedVersion, fetched);
       }
       await _refreshVersionStats();
       return fetched;
+    } on DatabaseException {
+      return const [];
     } catch (_) {
       if (mounted) {
         setState(() {
@@ -276,7 +345,12 @@ class _OfflineSettingsScreenState extends State<OfflineSettingsScreen> {
   }
 
   Future<void> _deleteVersionCache() async {
-    await widget.readerDb.deleteVersionCache(_selectedVersion);
+    if (!mounted) return;
+    try {
+      await widget.readerDb.deleteVersionCache(_selectedVersion);
+    } on DatabaseException {
+      return;
+    }
     await _refreshVersionStats();
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -315,6 +389,8 @@ class _OfflineSettingsScreenState extends State<OfflineSettingsScreen> {
   Widget _buildKnowledgePackCard(BuildContext context) {
     final status = _packStatus;
     final installed = status?.isInstalled ?? false;
+    final manifestUrl = _effectivePackManifestUrl;
+    final isBusy = _isPackBusy || _isDownloadingPack;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -334,6 +410,42 @@ class _OfflineSettingsScreenState extends State<OfflineSettingsScreen> {
                   : 'Trạng thái: Chưa cài đặt',
             ),
             const SizedBox(height: 12),
+            FilledButton.icon(
+              key: const Key('download_pack_button'),
+              onPressed: (isBusy || manifestUrl == null)
+                  ? null
+                  : () => _downloadOnlinePack(manifestUrl),
+              icon: const Icon(Icons.cloud_download_outlined),
+              label: Text(
+                installed
+                    ? 'Cập nhật gói tri thức'
+                    : 'Tải gói tri thức (Online)',
+              ),
+            ),
+            if (_isDownloadingPack) ...[
+              const SizedBox(height: 8),
+              LinearProgressIndicator(value: _packDownloadProgress),
+              const SizedBox(height: 4),
+              Text(
+                'Đang tải gói tri thức: ${((_packDownloadProgress ?? 0.0) * 100).clamp(0, 100).round()}%',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
+            if (_packError != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _packError!,
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.error,
+                  fontSize: 12,
+                ),
+              ),
+            ],
+            if (_packMessage != null) ...[
+              const SizedBox(height: 8),
+              Text(_packMessage!, style: Theme.of(context).textTheme.bodySmall),
+            ],
+            const SizedBox(height: 12),
             TextField(
               controller: _manifestUrlController,
               decoration: const InputDecoration(
@@ -342,31 +454,23 @@ class _OfflineSettingsScreenState extends State<OfflineSettingsScreen> {
                 border: OutlineInputBorder(),
               ),
             ),
-            if (_packDownloadProgress != null) ...[
-              const SizedBox(height: 8),
-              LinearProgressIndicator(value: _packDownloadProgress),
-            ],
-            if (_packMessage != null) ...[
-              const SizedBox(height: 8),
-              Text(_packMessage!, style: Theme.of(context).textTheme.bodySmall),
-            ],
             const SizedBox(height: 12),
             Wrap(
               spacing: 8,
               runSpacing: 8,
               children: [
-                FilledButton.icon(
-                  onPressed: _isPackBusy ? null : _downloadPackFromManifest,
-                  icon: const Icon(Icons.cloud_download_outlined),
+                OutlinedButton.icon(
+                  onPressed: isBusy ? null : _downloadPackFromManifest,
+                  icon: const Icon(Icons.link),
                   label: const Text('Tải gói tri thức'),
                 ),
                 OutlinedButton.icon(
-                  onPressed: _isPackBusy ? null : _importLocalPack,
+                  onPressed: isBusy ? null : _importLocalPack,
                   icon: const Icon(Icons.folder_open_outlined),
                   label: const Text('Nhập file từ máy (.db / .db.gz)'),
                 ),
                 OutlinedButton.icon(
-                  onPressed: (_isPackBusy || !installed) ? null : _deletePack,
+                  onPressed: (isBusy || !installed) ? null : _deletePack,
                   icon: const Icon(Icons.delete_outline),
                   label: const Text('Xóa gói'),
                 ),

@@ -1,10 +1,14 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_app/data/httlvn_client.dart';
 import 'package:mobile_app/data/reader_db.dart';
 import 'package:mobile_app/models/bible_models.dart';
+import 'package:mobile_app/services/knowledge_pack_service.dart';
 import 'package:mobile_app/services/offline_download_manager.dart';
 import 'package:mobile_app/services/reading_state_service.dart';
+import 'package:mobile_app/ui/settings/offline_settings_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -19,6 +23,26 @@ class _FakeHttlvnClient extends HttlvnClient {
   )? onFetchChapter;
 
   final List<String> fetchedKeys = [];
+
+  @override
+  Future<List<BibleVersion>> fetchVersions() async {
+    return const [
+      BibleVersion(code: 'VI1934', name: 'Truyền Thống 1934'),
+    ];
+  }
+
+  @override
+  Future<List<BibleBook>> fetchBooks({String versionCode = 'VI1934'}) async {
+    return const [
+      BibleBook(
+        id: 1,
+        slug: 'sa',
+        name: 'Sáng-thế Ký',
+        testament: 'OT',
+        chapterCount: 50,
+      ),
+    ];
+  }
 
   @override
   Future<ChapterData> fetchChapter({
@@ -203,4 +227,257 @@ void main() {
       manager.dispose();
     });
   });
+
+  group('OfflineSettingsScreen online Knowledge Pack download', () {
+    late ReaderDb db;
+
+    setUp(() async {
+      db = await ReaderDb.open(
+        dbPath: inMemoryDatabasePath,
+        factory: databaseFactoryFfi,
+      );
+    });
+
+    tearDown(() async {
+      await db.close();
+    });
+
+    testWidgets(
+      'disables 1-tap button when packManifestUrl is empty and keeps local import intact',
+      (tester) async {
+        final httlvnClient = _FakeHttlvnClient();
+        final manager = OfflineDownloadManager(
+          client: httlvnClient,
+          readerDb: db,
+          delay: Duration.zero,
+        );
+        addTearDown(manager.dispose);
+
+        final packService = _FakePackService();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: OfflineSettingsScreen(
+              knowledgePackService: packService,
+              offlineDownloadManager: manager,
+              readerDb: db,
+              httlvnClient: httlvnClient,
+              fontSize: 18.0,
+              themeMode: ThemeMode.system,
+              onFontSizeChanged: (_) {},
+              onThemeModeChanged: (_) {},
+              packManifestUrl: '',
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final buttonFinder = find.byKey(const Key('download_pack_button'));
+        expect(buttonFinder, findsOneWidget);
+        expect(find.text('Tải gói tri thức (Online)'), findsOneWidget);
+        expect(find.text('Nhập file từ máy (.db / .db.gz)'), findsOneWidget);
+
+        final button = tester.widget<FilledButton>(buttonFinder);
+        expect(button.onPressed, isNull);
+      },
+    );
+
+    testWidgets(
+      '1-tap online download shows progress, invokes downloadFromManifest, updates status and SnackBar',
+      (tester) async {
+        final httlvnClient = _FakeHttlvnClient();
+        final manager = OfflineDownloadManager(
+          client: httlvnClient,
+          readerDb: db,
+          delay: Duration.zero,
+        );
+        addTearDown(manager.dispose);
+
+        final completer = Completer<KnowledgePackStatus>();
+        final packService = _FakePackService(completer: completer);
+        const manifestUrl = 'https://proxy.example.com/pack/manifest.json';
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: OfflineSettingsScreen(
+              knowledgePackService: packService,
+              offlineDownloadManager: manager,
+              readerDb: db,
+              httlvnClient: httlvnClient,
+              fontSize: 18.0,
+              themeMode: ThemeMode.system,
+              onFontSizeChanged: (_) {},
+              onThemeModeChanged: (_) {},
+              packManifestUrl: manifestUrl,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final buttonFinder = find.byKey(const Key('download_pack_button'));
+        expect(buttonFinder, findsOneWidget);
+        expect(find.text('Tải gói tri thức (Online)'), findsOneWidget);
+
+        await tester.tap(buttonFinder);
+        await tester.pump();
+
+        expect(packService.lastManifestUri, Uri.parse(manifestUrl));
+        expect(find.byType(LinearProgressIndicator), findsOneWidget);
+        expect(find.textContaining('50%'), findsOneWidget);
+        expect(
+          tester.widget<FilledButton>(buttonFinder).onPressed,
+          isNull,
+        );
+
+        const installedStatus = KnowledgePackStatus(
+          isInstalled: true,
+          dbPath: '/tmp/bible_knowledge.db',
+          bibleVersion: 'VI1934',
+          verseCount: 31102,
+          entityCount: 520,
+          sizeBytes: 12 * 1024 * 1024,
+        );
+        packService.currentStatus = installedStatus;
+        completer.complete(installedStatus);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Cập nhật gói tri thức'), findsOneWidget);
+        expect(find.textContaining('Đã cài đặt (VI1934)'), findsOneWidget);
+        expect(
+          find.text('Đã tải và cài đặt gói tri thức thành công.'),
+          findsWidgets,
+        );
+        expect(find.byType(SnackBar), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      '1-tap online download displays polite Vietnamese error in-card on failure',
+      (tester) async {
+        final httlvnClient = _FakeHttlvnClient();
+        final manager = OfflineDownloadManager(
+          client: httlvnClient,
+          readerDb: db,
+          delay: Duration.zero,
+        );
+        addTearDown(manager.dispose);
+
+        final packService = _FakePackService(shouldFail: true);
+        const manifestUrl = 'https://proxy.example.com/pack/manifest.json';
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: OfflineSettingsScreen(
+              knowledgePackService: packService,
+              offlineDownloadManager: manager,
+              readerDb: db,
+              httlvnClient: httlvnClient,
+              fontSize: 18.0,
+              themeMode: ThemeMode.system,
+              onFontSizeChanged: (_) {},
+              onThemeModeChanged: (_) {},
+              packManifestUrl: manifestUrl,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('download_pack_button')));
+        await tester.pumpAndSettle();
+
+        expect(packService.lastManifestUri, Uri.parse(manifestUrl));
+        expect(
+          find.textContaining('Không thể tải gói tri thức'),
+          findsOneWidget,
+        );
+        expect(find.text('Trạng thái: Chưa cài đặt'), findsOneWidget);
+        expect(
+          tester.widget<FilledButton>(
+            find.byKey(const Key('download_pack_button')),
+          ).onPressed,
+          isNotNull,
+        );
+      },
+    );
+
+    testWidgets(
+      'handles db closed during widget teardown gracefully without throwing',
+      (tester) async {
+        final httlvnClient = _FakeHttlvnClient();
+        final manager = OfflineDownloadManager(
+          client: httlvnClient,
+          readerDb: db,
+          delay: Duration.zero,
+        );
+        addTearDown(manager.dispose);
+
+        final packService = _FakePackService();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: OfflineSettingsScreen(
+              knowledgePackService: packService,
+              offlineDownloadManager: manager,
+              readerDb: db,
+              httlvnClient: httlvnClient,
+              fontSize: 18.0,
+              themeMode: ThemeMode.system,
+              onFontSizeChanged: (_) {},
+              onThemeModeChanged: (_) {},
+            ),
+          ),
+        );
+
+        await tester.pump();
+        await tester.runAsync(() => db.close());
+        await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      },
+    );
+  });
+}
+
+class _FakePackService extends KnowledgePackService {
+  _FakePackService({
+    this.completer,
+    this.shouldFail = false,
+  });
+
+  final Completer<KnowledgePackStatus>? completer;
+  final bool shouldFail;
+
+  KnowledgePackStatus currentStatus = const KnowledgePackStatus(
+    isInstalled: false,
+    dbPath: '/tmp/bible_knowledge.db',
+  );
+  Uri? lastManifestUri;
+
+  @override
+  Future<KnowledgePackStatus> getStatus() async => currentStatus;
+
+  @override
+  Future<KnowledgePackStatus> downloadFromManifest(
+    Uri manifestUri, {
+    void Function(double progress)? onProgress,
+  }) async {
+    lastManifestUri = manifestUri;
+    onProgress?.call(0.5);
+    if (shouldFail) {
+      throw Exception('Network error');
+    }
+    if (completer != null) {
+      return completer!.future;
+    }
+    onProgress?.call(1.0);
+    currentStatus = const KnowledgePackStatus(
+      isInstalled: true,
+      dbPath: '/tmp/bible_knowledge.db',
+      bibleVersion: 'VI1934',
+      verseCount: 31102,
+      entityCount: 520,
+      sizeBytes: 12 * 1024 * 1024,
+    );
+    return currentStatus;
+  }
 }
