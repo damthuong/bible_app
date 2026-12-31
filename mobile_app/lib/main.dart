@@ -1,125 +1,176 @@
 import 'package:flutter/material.dart';
+import 'package:mobile_app/data/httlvn_client.dart';
+import 'package:mobile_app/data/reader_db.dart';
+import 'package:mobile_app/services/api_key_service.dart';
+import 'package:mobile_app/services/gemini_client.dart';
+import 'package:mobile_app/services/graphrag_engine.dart';
+import 'package:mobile_app/services/knowledge_pack_service.dart';
+import 'package:mobile_app/services/offline_download_manager.dart';
+import 'package:mobile_app/services/reading_state_service.dart';
+import 'package:mobile_app/ui/home_shell.dart';
+import 'package:mobile_app/ui/reader/reader_screen.dart';
 
 void main() {
-  runApp(const MyApp());
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const BibleApp());
 }
 
-class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+/// Root application widget wiring offline-first Bible Reader and GraphRAG AI services.
+class BibleApp extends StatefulWidget {
+  const BibleApp({
+    super.key,
+    this.readerDb,
+    this.readingStateService,
+    this.httlvnClient,
+    this.knowledgePackService,
+    this.apiKeyService,
+    this.geminiClient,
+    this.graphRagEngine,
+  });
 
-  // This widget is the root of your application.
+  final ReaderDb? readerDb;
+  final ReadingStateService? readingStateService;
+  final HttlvnClient? httlvnClient;
+  final KnowledgePackService? knowledgePackService;
+  final ApiKeyService? apiKeyService;
+  final GeminiClient? geminiClient;
+  final GraphRagEngine? graphRagEngine;
+
   @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Flutter Demo',
-      theme: ThemeData(
-        // This is the theme of your application.
-        //
-        // TRY THIS: Try running your application with "flutter run". You'll see
-        // the application has a purple toolbar. Then, without quitting the app,
-        // try changing the seedColor in the colorScheme below to Colors.green
-        // and then invoke "hot reload" (save your changes or press the "hot
-        // reload" button in a Flutter-supported IDE, or press "r" if you used
-        // the command line to start the app).
-        //
-        // Notice that the counter didn't reset back to zero; the application
-        // state is not lost during the reload. To reset the state, use hot
-        // restart instead.
-        //
-        // This works for code too, not just values: Most code changes can be
-        // tested with just a hot reload.
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.deepPurple),
-        useMaterial3: true,
-      ),
-      home: const MyHomePage(title: 'Flutter Demo Home Page'),
-    );
+  State<BibleApp> createState() => _BibleAppState();
+}
+
+class _BibleAppState extends State<BibleApp> {
+  late final ReadingStateService _readingStateService;
+  late final HttlvnClient _httlvnClient;
+  late final KnowledgePackService _knowledgePackService;
+  late final ApiKeyService _apiKeyService;
+  late final GeminiClient _geminiClient;
+  late final GraphRagEngine _graphRagEngine;
+
+  ReaderDb? _readerDb;
+  late final bool _ownsDb;
+  OfflineDownloadManager? _offlineDownloadManager;
+  ReaderController? _readerController;
+
+  double _fontSize = ReadingStateService.defaultFontSize;
+  ThemeMode _themeMode = ThemeMode.system;
+  bool _isReady = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _readingStateService = widget.readingStateService ?? ReadingStateService();
+    _httlvnClient = widget.httlvnClient ?? HttlvnClient();
+    _knowledgePackService =
+        widget.knowledgePackService ?? KnowledgePackService();
+    _apiKeyService = widget.apiKeyService ?? ApiKeyService();
+    _geminiClient = widget.geminiClient ?? GeminiClient();
+    _graphRagEngine = widget.graphRagEngine ?? GraphRagEngine();
+    _ownsDb = widget.readerDb == null;
+    _init();
   }
-}
 
-class MyHomePage extends StatefulWidget {
-  const MyHomePage({super.key, required this.title});
+  Future<void> _init() async {
+    final db = widget.readerDb ?? await ReaderDb.open();
+    final fontSize = await _readingStateService.loadFontSize();
+    final themeMode = await _readingStateService.loadThemeMode();
 
-  // This widget is the home page of your application. It is stateful, meaning
-  // that it has a State object (defined below) that contains fields that affect
-  // how it looks.
+    final downloadManager = OfflineDownloadManager(
+      client: _httlvnClient,
+      readerDb: db,
+    );
+    final controller = ReaderController(
+      readerDb: db,
+      readingStateService: _readingStateService,
+      client: _httlvnClient,
+      knowledgePackService: _knowledgePackService,
+    );
 
-  // This class is the configuration for the state. It holds the values (in this
-  // case the title) provided by the parent (in this case the App widget) and
-  // used by the build method of the State. Fields in a Widget subclass are
-  // always marked "final".
+    if (!mounted) {
+      downloadManager.dispose();
+      controller.dispose();
+      if (_ownsDb) await db.close();
+      return;
+    }
 
-  final String title;
-
-  @override
-  State<MyHomePage> createState() => _MyHomePageState();
-}
-
-class _MyHomePageState extends State<MyHomePage> {
-  int _counter = 0;
-
-  void _incrementCounter() {
     setState(() {
-      // This call to setState tells the Flutter framework that something has
-      // changed in this State, which causes it to rerun the build method below
-      // so that the display can reflect the updated values. If we changed
-      // _counter without calling setState(), then the build method would not be
-      // called again, and so nothing would appear to happen.
-      _counter++;
+      _readerDb = db;
+      _offlineDownloadManager = downloadManager;
+      _readerController = controller;
+      _fontSize = fontSize;
+      _themeMode = themeMode;
+      _isReady = true;
     });
   }
 
   @override
+  void dispose() {
+    _offlineDownloadManager?.dispose();
+    _readerController?.dispose();
+    if (_ownsDb) {
+      _readerDb?.close();
+    }
+    super.dispose();
+  }
+
+  void _updateFontSize(double next) {
+    setState(() => _fontSize = next);
+    _readingStateService.saveFontSize(next);
+  }
+
+  void _updateThemeMode(ThemeMode next) {
+    setState(() => _themeMode = next);
+    _readingStateService.saveThemeMode(next);
+  }
+
+  void _toggleTheme() {
+    final next =
+        _themeMode == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark;
+    _updateThemeMode(next);
+  }
+
+  @override
   Widget build(BuildContext context) {
-    // This method is rerun every time setState is called, for instance as done
-    // by the _incrementCounter method above.
-    //
-    // The Flutter framework has been optimized to make rerunning build methods
-    // fast, so that you can just rebuild anything that needs updating rather
-    // than having to individually change instances of widgets.
-    return Scaffold(
-      appBar: AppBar(
-        // TRY THIS: Try changing the color here to a specific color (to
-        // Colors.amber, perhaps?) and trigger a hot reload to see the AppBar
-        // change color while the other colors stay the same.
-        backgroundColor: Theme.of(context).colorScheme.inversePrimary,
-        // Here we take the value from the MyHomePage object that was created by
-        // the App.build method, and use it to set our appbar title.
-        title: Text(widget.title),
-      ),
-      body: Center(
-        // Center is a layout widget. It takes a single child and positions it
-        // in the middle of the parent.
-        child: Column(
-          // Column is also a layout widget. It takes a list of children and
-          // arranges them vertically. By default, it sizes itself to fit its
-          // children horizontally, and tries to be as tall as its parent.
-          //
-          // Column has various properties to control how it sizes itself and
-          // how it positions its children. Here we use mainAxisAlignment to
-          // center the children vertically; the main axis here is the vertical
-          // axis because Columns are vertical (the cross axis would be
-          // horizontal).
-          //
-          // TRY THIS: Invoke "debug painting" (choose the "Toggle Debug Paint"
-          // action in the IDE, or press "p" in the console), to see the
-          // wireframe for each widget.
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: <Widget>[
-            const Text(
-              'You have pushed the button this many times:',
-            ),
-            Text(
-              '$_counter',
-              style: Theme.of(context).textTheme.headlineMedium,
-            ),
-          ],
+    const seedColor = Color(0xFF5D4037);
+    return MaterialApp(
+      title: 'Kinh Thánh AI',
+      debugShowCheckedModeBanner: false,
+      themeMode: _themeMode,
+      theme: ThemeData(
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: seedColor,
+          brightness: Brightness.light,
         ),
+        useMaterial3: true,
       ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: _incrementCounter,
-        tooltip: 'Increment',
-        child: const Icon(Icons.add),
-      ), // This trailing comma makes auto-formatting nicer for build methods.
+      darkTheme: ThemeData(
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: seedColor,
+          brightness: Brightness.dark,
+        ),
+        useMaterial3: true,
+      ),
+      home: _isReady
+          ? HomeShell(
+              readerController: _readerController!,
+              readingStateService: _readingStateService,
+              readerDb: _readerDb!,
+              httlvnClient: _httlvnClient,
+              offlineDownloadManager: _offlineDownloadManager!,
+              apiKeyService: _apiKeyService,
+              geminiClient: _geminiClient,
+              knowledgePackService: _knowledgePackService,
+              graphRagEngine: _graphRagEngine,
+              fontSize: _fontSize,
+              themeMode: _themeMode,
+              onToggleTheme: _toggleTheme,
+              onFontSizeChanged: _updateFontSize,
+              onThemeModeChanged: _updateThemeMode,
+            )
+          : const Scaffold(
+              body: Center(child: CircularProgressIndicator()),
+            ),
     );
   }
 }
