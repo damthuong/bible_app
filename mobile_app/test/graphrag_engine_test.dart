@@ -68,8 +68,8 @@ Future<void> _createSampleKnowledgeDb(
         chapter INTEGER NOT NULL,
         start_verse INTEGER NOT NULL,
         end_verse INTEGER NOT NULL,
-        title TEXT NOT NULL,
-        summary TEXT NOT NULL
+        title TEXT,
+        summary TEXT
       );
     ''');
     await db.execute('''
@@ -78,7 +78,7 @@ Future<void> _createSampleKnowledgeDb(
         book_slug TEXT NOT NULL,
         chapter INTEGER NOT NULL,
         verse INTEGER NOT NULL,
-        passage_id INTEGER NOT NULL,
+        passage_id INTEGER,
         text TEXT NOT NULL
       );
     ''');
@@ -98,7 +98,7 @@ Future<void> _createSampleKnowledgeDb(
         name TEXT NOT NULL,
         canonical_name TEXT NOT NULL,
         type TEXT NOT NULL,
-        description TEXT NOT NULL
+        description TEXT
       );
     ''');
     await db.execute('''
@@ -113,7 +113,7 @@ Future<void> _createSampleKnowledgeDb(
         source_entity_id INTEGER NOT NULL,
         target_entity_id INTEGER NOT NULL,
         relation_type TEXT NOT NULL,
-        description TEXT NOT NULL,
+        description TEXT,
         weight REAL NOT NULL
       );
     ''');
@@ -525,6 +525,49 @@ void main() {
       expect(progresses, isNotEmpty);
       expect(progresses.last, closeTo(1.0, 0.001));
     });
+
+    test('downloadFromManifest verifies uncompressed sha256 when only sha256 is provided for .db.gz',
+        () async {
+      final validDbPath = p.join(sourceDir.path, 'dl_only_db_sha.db');
+      await _createSampleKnowledgeDb(validDbPath, bibleVersion: 'VI1934');
+      final rawBytes = File(validDbPath).readAsBytesSync();
+      final dbSha = sha256.convert(rawBytes).toString();
+      final gzBytes = gzip.encode(rawBytes);
+
+      final mockClient = MockClient.streaming((request, bodyStream) async {
+        if (request.url.path.endsWith('/manifest.json')) {
+          final manifest = jsonEncode({
+            'gz_url': 'https://example.com/bible_knowledge.db.gz',
+            'sha256': dbSha,
+          });
+          final bytes = utf8.encode(manifest);
+          return http.StreamedResponse(
+            Stream.value(bytes),
+            200,
+            contentLength: bytes.length,
+          );
+        }
+        if (request.url.path.endsWith('/bible_knowledge.db.gz')) {
+          return http.StreamedResponse(
+            Stream.value(gzBytes),
+            200,
+            contentLength: gzBytes.length,
+          );
+        }
+        return http.StreamedResponse(const Stream.empty(), 404);
+      });
+
+      final service = KnowledgePackService(
+        dirProvider: () async => installDir,
+        httpClient: mockClient,
+      );
+
+      final status = await service.downloadFromManifest(
+        Uri.parse('https://example.com/manifest.json'),
+      );
+      expect(status.isInstalled, isTrue);
+      expect(status.bibleVersion, 'VI1934');
+    });
   });
 
   group('GraphRagEngine', () {
@@ -588,7 +631,7 @@ void main() {
                 bookSlug: 'sa',
                 chapter: 1,
                 verseStart: 1,
-                verseEnd: 2,
+                verseEnd: 999,
                 reason: 'Câu gốc về sáng tạo',
               ),
               AiCitation(
@@ -630,10 +673,55 @@ void main() {
       expect(grounded.bookSlug, 'sa');
       expect(grounded.chapter, 1);
       expect(grounded.verseStart, 1);
-      expect(grounded.verseEnd, 2);
+      expect(grounded.verseEnd, 3);
       expect(grounded.bookName, 'Sáng-thế Ký');
       expect(grounded.verseText, contains('Ban đầu Đức Chúa Trời dựng nên trời đất.'));
       expect(grounded.verseText, contains('Vả, đất là vô-hình và trống-không.'));
+    });
+
+    test('retrieveLocalContext handles NULL title/summary/description and NULL verses.passage_id',
+        () async {
+      final dbPath = p.join(tempDir.path, 'nullable.db');
+      await _createSampleKnowledgeDb(dbPath);
+      final db = await databaseFactory.openDatabase(
+        dbPath,
+        options: OpenDatabaseOptions(singleInstance: false),
+      );
+      try {
+        await db.rawUpdate('UPDATE passages SET title = NULL, summary = NULL');
+        await db.rawUpdate('UPDATE entities SET description = NULL');
+        await db.rawUpdate('UPDATE relations SET description = NULL');
+        await db.insert('verses', {
+          'id': 99,
+          'book_slug': 'sa',
+          'chapter': 1,
+          'verse': 4,
+          'passage_id': null,
+          'text': 'Đức Chúa Trời thấy sự sáng là tốt-lành.',
+        });
+        await db.insert('verses_fts', {
+          'verse_id': 99,
+          'book_slug': 'sa',
+          'chapter': 1,
+          'verse': 4,
+          'text': 'Đức Chúa Trời thấy sự sáng là tốt-lành.',
+          'text_ascii': 'Duc Chua Troi thay su sang la tot-lanh.',
+        });
+      } finally {
+        await db.close();
+      }
+
+      final engine = GraphRagEngine();
+      final queryVec = List<double>.filled(768, 0.0)..[0] = 1.0;
+      final ctx = await engine.retrieveLocalContext(
+        dbPath: dbPath,
+        query: 'su sang tot lanh',
+        queryVec: queryVec,
+      );
+
+      expect(ctx.passages, isNotEmpty);
+      expect(ctx.passages.every((p) => p.title == '' && p.summary == ''), isTrue);
+      expect(ctx.entities.every((e) => e.description == ''), isTrue);
     });
   });
 }

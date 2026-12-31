@@ -285,10 +285,11 @@ class GraphRagEngine {
       expandedIds.add(dstId);
       final srcName = entityById[srcId]?['name'] as String?;
       final dstName = entityById[dstId]?['name'] as String?;
-      final relType = row['relation_type'] as String;
-      final relDesc = row['description'] as String;
+      final relType = (row['relation_type'] as String?) ?? '';
+      final relDesc = (row['description'] as String?) ?? '';
       if (srcName != null && dstName != null) {
-        relationNotes.add('$srcName --[$relType: $relDesc]--> $dstName');
+        final detail = relDesc.isEmpty ? relType : '$relType: $relDesc';
+        relationNotes.add('$srcName --[$detail]--> $dstName');
       }
     }
 
@@ -312,9 +313,9 @@ class GraphRagEngine {
       if (row == null) continue;
       relatedEntities.add(
         RelatedEntity(
-          name: row['name'] as String,
-          type: row['type'] as String,
-          description: row['description'] as String,
+          name: (row['name'] as String?) ?? '',
+          type: (row['type'] as String?) ?? '',
+          description: (row['description'] as String?) ?? '',
         ),
       );
     }
@@ -342,7 +343,7 @@ class GraphRagEngine {
           SELECT v.passage_id, MIN(bm25(verses_fts)) AS rank_score
           FROM verses_fts f
           JOIN verses v ON v.id = f.verse_id
-          WHERE verses_fts MATCH ?
+          WHERE verses_fts MATCH ? AND v.passage_id IS NOT NULL
           GROUP BY v.passage_id
           ORDER BY rank_score ASC
           LIMIT 10
@@ -350,8 +351,8 @@ class GraphRagEngine {
           [matchExpr],
         );
         for (final row in rows) {
-          final pid = row['passage_id'] as int;
-          if (seen.add(pid)) {
+          final pid = row['passage_id'] as int?;
+          if (pid != null && seen.add(pid)) {
             result.add(pid);
             if (result.length >= 10) return result;
           }
@@ -398,6 +399,7 @@ class GraphRagEngine {
         SELECT DISTINCT passage_id
         FROM verses
         WHERE book_slug = ? AND chapter = ? AND verse BETWEEN ? AND ?
+          AND passage_id IS NOT NULL
         ORDER BY verse ASC
         ''',
         [
@@ -408,8 +410,8 @@ class GraphRagEngine {
         ],
       );
       for (final row in rows) {
-        final pid = row['passage_id'] as int;
-        if (!sourceSet.contains(pid) && seen.add(pid)) {
+        final pid = row['passage_id'] as int?;
+        if (pid != null && !sourceSet.contains(pid) && seen.add(pid)) {
           targets.add(pid);
         }
       }
@@ -450,7 +452,8 @@ class GraphRagEngine {
     );
     final versesByPassage = <int, List<BibleVerse>>{};
     for (final r in verseRows) {
-      final pid = r['passage_id'] as int;
+      final pid = r['passage_id'] as int?;
+      if (pid == null) continue;
       versesByPassage.putIfAbsent(pid, () => []).add(
             BibleVerse(
               verse: r['verse'] as int,
@@ -471,8 +474,8 @@ class GraphRagEngine {
           chapter: row['chapter'] as int,
           startVerse: row['start_verse'] as int,
           endVerse: row['end_verse'] as int,
-          title: row['title'] as String,
-          summary: row['summary'] as String,
+          title: (row['title'] as String?) ?? '',
+          summary: (row['summary'] as String?) ?? '',
           verses: versesByPassage[pid] ?? const [],
           score: scores[pid] ?? 0.0,
         ),
@@ -523,8 +526,12 @@ class GraphRagEngine {
 
         final verseText =
             verseRows.map((r) => r['text'] as String).join(' ');
+        final clampedStart = verseRows.first['verse'] as int;
+        final clampedEnd = verseRows.last['verse'] as int;
         grounded.add(
           citation.copyWith(
+            verseStart: clampedStart,
+            verseEnd: clampedEnd,
             bookName: bookName,
             verseText: verseText,
           ),

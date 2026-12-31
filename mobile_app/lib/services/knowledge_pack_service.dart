@@ -215,23 +215,16 @@ class KnowledgePackService {
       onProgress?.call(1.0);
 
       final downloadSha = digestSink.digest.toString().toLowerCase();
-      final expectedDownloadSha =
-          (gzSha256 != null && gzSha256.isNotEmpty) ? gzSha256 : dbSha256;
-      if (expectedDownloadSha != null &&
-          expectedDownloadSha.isNotEmpty &&
-          downloadSha != expectedDownloadSha) {
-        throw FormatException(
-          'Downloaded file SHA-256 mismatch: expected $expectedDownloadSha, got $downloadSha',
-        );
-      }
-
       if (isGzip) {
-        await _decompressGzipFile(downloadTarget, File(tmpDbPath));
         if (gzSha256 != null &&
             gzSha256.isNotEmpty &&
-            dbSha256 != null &&
-            dbSha256.isNotEmpty &&
-            dbSha256 != gzSha256) {
+            downloadSha != gzSha256) {
+          throw FormatException(
+            'Downloaded gz SHA-256 mismatch: expected $gzSha256, got $downloadSha',
+          );
+        }
+        await _decompressGzipFile(downloadTarget, File(tmpDbPath));
+        if (dbSha256 != null && dbSha256.isNotEmpty) {
           final actualDbSha = await _computeFileSha256(File(tmpDbPath));
           if (actualDbSha != dbSha256) {
             throw FormatException(
@@ -239,6 +232,12 @@ class KnowledgePackService {
             );
           }
         }
+      } else if (dbSha256 != null &&
+          dbSha256.isNotEmpty &&
+          downloadSha != dbSha256) {
+        throw FormatException(
+          'Downloaded DB SHA-256 mismatch: expected $dbSha256, got $downloadSha',
+        );
       }
 
       await _validateAndSwap(tmpDbPath, finalDbPath);
