@@ -1,0 +1,128 @@
+name: Build & Publish Android Release
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "mobile_app/pubspec.yaml"
+      - ".github/workflows/release.yml"
+  workflow_dispatch:
+    inputs:
+      force_release:
+        description: "Force rebuild & overwrite Release even if tag already exists"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version and check if tag already exists
+        id: meta
+        shell: bash
+        run: |
+          VER=$(grep -E '^version:' mobile_app/pubspec.yaml | head -n1 | sed -E 's/^version:[[:space:]]*//; s/\+.*$//; s/[[:space:]]*$//')
+          if [ -z "$VER" ]; then
+            echo "mobile_app/pubspec.yaml is missing version" >&2
+            exit 1
+          fi
+          TAG="v${VER#v}"
+          EXISTING=$(git ls-remote --tags origin "refs/tags/${TAG}")
+          FORCE="false"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.force_release }}" = "true" ]; then
+            FORCE="true"
+          fi
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          if [ -n "$EXISTING" ] && [ "$FORCE" != "true" ]; then
+            echo "Tag ${TAG} already exists on origin; skipping build & release."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Preparing build & release for ${TAG} (force=${FORCE})."
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Java 17
+        if: steps.meta.outputs.should_release == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter 3.19.5
+        if: steps.meta.outputs.should_release == 'true'
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.19.5"
+          channel: stable
+          cache: true
+
+      - name: Configure Android release keystore (optional secrets)
+        if: steps.meta.outputs.should_release == 'true' && secrets.ANDROID_KEYSTORE_BASE64 != ''
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PW: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_PW: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          echo "$KEYSTORE_B64" | base64 --decode > mobile_app/android/app/upload-keystore.jks
+          cat <<EOF > mobile_app/android/key.properties
+          storePassword=${STORE_PW}
+          keyPassword=${KEY_PW}
+          keyAlias=${KEY_ALIAS:-bible_app}
+          storeFile=upload-keystore.jks
+          EOF
+
+      - name: Build Android Release APK
+        if: steps.meta.outputs.should_release == 'true'
+        working-directory: mobile_app
+        env:
+          AI_PROXY_URL: ${{ secrets.AI_PROXY_URL }}
+          AI_PROXY_TOKEN: ${{ secrets.AI_PROXY_TOKEN }}
+          PACK_MANIFEST_URL: ${{ vars.PACK_MANIFEST_URL || 'https://github.com/damthuong/bible_app/releases/latest/download/manifest.json' }}
+        run: |
+          flutter pub get
+          flutter build apk --release \
+            --dart-define="AI_PROXY_URL=${AI_PROXY_URL}" \
+            --dart-define="AI_PROXY_TOKEN=${AI_PROXY_TOKEN}" \
+            --dart-define="PACK_MANIFEST_URL=${PACK_MANIFEST_URL}"
+
+      - name: Verify APK artifact
+        if: steps.meta.outputs.should_release == 'true'
+        shell: bash
+        run: |
+          APK="mobile_app/build/app/outputs/flutter-apk/app-release.apk"
+          if [ ! -f "$APK" ]; then
+            echo "app-release.apk was not produced!" >&2
+            exit 1
+          fi
+          cp "$APK" "KinhThanhAI-${{ steps.meta.outputs.tag }}.apk"
+          ls -lh "$APK" "KinhThanhAI-${{ steps.meta.outputs.tag }}.apk"
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.should_release == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: "Kinh Thánh AI ${{ steps.meta.outputs.tag }}"
+          generate_release_notes: true
+          files: |
+            mobile_app/build/app/outputs/flutter-apk/app-release.apk
+            KinhThanhAI-${{ steps.meta.outputs.tag }}.apk
