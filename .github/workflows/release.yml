@@ -73,7 +73,7 @@ jobs:
           cache: true
 
       - name: Configure Android release keystore (optional secrets)
-        if: steps.meta.outputs.should_release == 'true' && secrets.ANDROID_KEYSTORE_BASE64 != ''
+        if: steps.meta.outputs.should_release == 'true'
         shell: bash
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -81,13 +81,17 @@ jobs:
           KEY_PW: ${{ secrets.ANDROID_KEY_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
-          echo "$KEYSTORE_B64" | base64 --decode > mobile_app/android/app/upload-keystore.jks
-          cat <<EOF > mobile_app/android/key.properties
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > mobile_app/android/app/upload-keystore.jks
+            cat <<EOF > mobile_app/android/key.properties
           storePassword=${STORE_PW}
           keyPassword=${KEY_PW}
           keyAlias=${KEY_ALIAS:-bible_app}
           storeFile=upload-keystore.jks
           EOF
+          else
+            echo "No ANDROID_KEYSTORE_BASE64 secret configured; using fallback signing."
+          fi
 
       - name: Build Android Release APK
         if: steps.meta.outputs.should_release == 'true'
