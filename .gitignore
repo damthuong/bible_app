@@ -24,3 +24,6 @@ mobile_app/.packages
 # Secrets
 .env
 *.local.json
+*.jks
+*.keystore
+mobile_app/android/key.properties
