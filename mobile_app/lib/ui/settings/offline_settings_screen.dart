@@ -11,14 +11,14 @@ import 'package:mobile_app/services/knowledge_pack_service.dart';
 import 'package:mobile_app/services/offline_download_manager.dart';
 import 'package:mobile_app/ui/reader/reader_screen.dart';
 
-/// Offline Knowledge Pack, Bible chapter cache, Gemini API key, and reader preferences screen.
+/// Offline Knowledge Pack, Bible chapter cache, and reader preferences screen.
 class OfflineSettingsScreen extends StatefulWidget {
   const OfflineSettingsScreen({
     super.key,
     required this.knowledgePackService,
     required this.offlineDownloadManager,
-    required this.apiKeyService,
-    required this.geminiClient,
+    this.apiKeyService,
+    this.geminiClient,
     required this.readerDb,
     required this.httlvnClient,
     required this.fontSize,
@@ -31,8 +31,8 @@ class OfflineSettingsScreen extends StatefulWidget {
 
   final KnowledgePackService knowledgePackService;
   final OfflineDownloadManager offlineDownloadManager;
-  final ApiKeyService apiKeyService;
-  final GeminiClient geminiClient;
+  final ApiKeyService? apiKeyService;
+  final GeminiClient? geminiClient;
   final ReaderDb readerDb;
   final HttlvnClient httlvnClient;
   final double fontSize;
@@ -48,7 +48,6 @@ class OfflineSettingsScreen extends StatefulWidget {
 
 class _OfflineSettingsScreenState extends State<OfflineSettingsScreen> {
   final TextEditingController _manifestUrlController = TextEditingController();
-  final TextEditingController _apiKeyController = TextEditingController();
 
   KnowledgePackStatus? _packStatus;
   bool _isPackBusy = false;
@@ -64,10 +63,6 @@ class _OfflineSettingsScreenState extends State<OfflineSettingsScreen> {
   String? _offlineError;
   late DownloadProgress _downloadProgress;
   StreamSubscription<DownloadProgress>? _downloadSub;
-
-  bool _hasApiKey = false;
-  bool _isKeyBusy = false;
-  String? _keyMessage;
 
   @override
   void initState() {
@@ -99,17 +94,14 @@ class _OfflineSettingsScreenState extends State<OfflineSettingsScreen> {
   void dispose() {
     _downloadSub?.cancel();
     _manifestUrlController.dispose();
-    _apiKeyController.dispose();
     super.dispose();
   }
 
   Future<void> _refreshAll() async {
     final pack = await widget.knowledgePackService.getStatus();
-    final hasKey = await widget.apiKeyService.hasKey();
     if (!mounted) return;
     setState(() {
       _packStatus = pack;
-      _hasApiKey = hasKey;
     });
     await _loadVersions();
     await _refreshVersionStats();
@@ -295,50 +287,6 @@ class _OfflineSettingsScreenState extends State<OfflineSettingsScreen> {
     }
   }
 
-  Future<void> _saveApiKey() async {
-    final key = _apiKeyController.text.trim();
-    if (key.isEmpty) {
-      setState(() => _keyMessage = 'Vui lòng nhập API Key.');
-      return;
-    }
-    setState(() {
-      _isKeyBusy = true;
-      _keyMessage = null;
-    });
-    try {
-      await widget.geminiClient.verifyApiKey(key);
-      await widget.apiKeyService.saveKey(key);
-      if (!mounted) return;
-      _apiKeyController.clear();
-      setState(() {
-        _hasApiKey = true;
-        _isKeyBusy = false;
-        _keyMessage = 'Đã lưu và xác thực API Key.';
-      });
-    } on GeminiException catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _isKeyBusy = false;
-        _keyMessage = e.message;
-      });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _isKeyBusy = false;
-        _keyMessage = 'Không thể xác thực API Key lúc này.';
-      });
-    }
-  }
-
-  Future<void> _deleteApiKey() async {
-    await widget.apiKeyService.deleteKey();
-    if (!mounted) return;
-    setState(() {
-      _hasApiKey = false;
-      _keyMessage = 'Đã xóa Gemini API Key.';
-    });
-  }
-
   String _formatBytes(int bytes) {
     if (bytes <= 0) return '0 B';
     if (bytes < 1024 * 1024) {
@@ -357,8 +305,6 @@ class _OfflineSettingsScreenState extends State<OfflineSettingsScreen> {
           _buildKnowledgePackCard(context),
           const SizedBox(height: 16),
           _buildOfflineBibleCard(context),
-          const SizedBox(height: 16),
-          _buildApiKeyCard(context),
           const SizedBox(height: 16),
           _buildDisplayAndAttributionCard(context),
         ],
@@ -564,65 +510,6 @@ class _OfflineSettingsScreenState extends State<OfflineSettingsScreen> {
                 OutlinedButton(
                   onPressed: isDownloading ? null : _deleteVersionCache,
                   child: const Text('Xóa cache bản dịch'),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildApiKeyCard(BuildContext context) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              'Cài đặt Gemini API Key',
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.bold,
-                  ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              _hasApiKey
-                  ? 'Trạng thái: Đã lưu API Key'
-                  : 'Trạng thái: Chưa cấu hình API Key',
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _apiKeyController,
-              obscureText: true,
-              decoration: const InputDecoration(
-                labelText: 'Cập nhật Gemini API Key',
-                hintText: 'AIza...',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            if (_keyMessage != null) ...[
-              const SizedBox(height: 6),
-              Text(_keyMessage!, style: Theme.of(context).textTheme.bodySmall),
-            ],
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                OutlinedButton.icon(
-                  onPressed: widget.apiKeyService.openAiStudioKeyPage,
-                  icon: const Icon(Icons.open_in_new),
-                  label: const Text('Mở AI Studio'),
-                ),
-                FilledButton(
-                  onPressed: _isKeyBusy ? null : _saveApiKey,
-                  child: const Text('Lưu & Kiểm tra'),
-                ),
-                OutlinedButton(
-                  onPressed: (_isKeyBusy || !_hasApiKey) ? null : _deleteApiKey,
-                  child: const Text('Xóa Key'),
                 ),
               ],
             ),

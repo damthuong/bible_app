@@ -7,11 +7,17 @@ import 'package:sqflite/sqflite.dart';
 
 import '../models/bible_models.dart';
 
-typedef EmbedQueryFn = Future<List<double>> Function(
+typedef EmbedQueryFn = Future<List<double>> Function(String query);
+typedef AnswerWithContextFn = Future<AiAnswer> Function(
+  String query,
+  String contextBlock,
+);
+
+typedef _LegacyEmbedQueryFn = Future<List<double>> Function(
   String query,
   String apiKey,
 );
-typedef AnswerWithContextFn = Future<AiAnswer> Function(
+typedef _LegacyAnswerWithContextFn = Future<AiAnswer> Function(
   String query,
   String contextBlock,
   String apiKey,
@@ -173,18 +179,42 @@ class GraphRagEngine {
   Future<AiAnswer> searchAndAnswer({
     required String dbPath,
     required String query,
-    required String apiKey,
-    required EmbedQueryFn embedQuery,
-    required AnswerWithContextFn answerWithContext,
+    String apiKey = '',
+    required Function embedQuery,
+    required Function answerWithContext,
   }) async {
-    final queryVec = await embedQuery(query, apiKey);
+    final List<double> queryVec;
+    if (embedQuery is EmbedQueryFn) {
+      queryVec = await embedQuery(query);
+    } else if (embedQuery is _LegacyEmbedQueryFn) {
+      queryVec = await embedQuery(query, apiKey);
+    } else {
+      throw ArgumentError.value(
+        embedQuery,
+        'embedQuery',
+        'Expected EmbedQueryFn',
+      );
+    }
+
     final context = await retrieveLocalContext(
       dbPath: dbPath,
       query: query,
       queryVec: queryVec,
     );
-    final rawAnswer =
-        await answerWithContext(query, context.formattedContext, apiKey);
+
+    final AiAnswer rawAnswer;
+    if (answerWithContext is AnswerWithContextFn) {
+      rawAnswer = await answerWithContext(query, context.formattedContext);
+    } else if (answerWithContext is _LegacyAnswerWithContextFn) {
+      rawAnswer =
+          await answerWithContext(query, context.formattedContext, apiKey);
+    } else {
+      throw ArgumentError.value(
+        answerWithContext,
+        'answerWithContext',
+        'Expected AnswerWithContextFn',
+      );
+    }
 
     final groundedCitations =
         await _groundCitations(dbPath, rawAnswer.citations);

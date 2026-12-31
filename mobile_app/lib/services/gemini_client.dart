@@ -5,9 +5,9 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'package:mobile_app/models/bible_models.dart';
 
-/// Categorized error codes for Gemini REST API calls.
+/// Categorized error codes for AI proxy API calls.
 enum GeminiErrorCode {
-  invalidKey,
+  misconfigured,
   quotaExceeded,
   networkError,
   parseError,
@@ -25,39 +25,43 @@ class GeminiException implements Exception {
   String toString() => 'GeminiException($code): $message';
 }
 
-/// Minimal REST client for Gemini embeddings and grounded answer generation.
+/// Minimal REST client for AI embeddings and grounded answer generation via
+/// the configured Cloudflare Worker proxy.
 class GeminiClient {
   GeminiClient({
     http.Client? client,
     Duration timeout = const Duration(seconds: 25),
+    String proxyBaseUrl = defaultProxyUrl,
+    String proxyToken = defaultProxyToken,
+    Future<String> Function()? deviceIdProvider,
   })  : _client = client ?? http.Client(),
-        _timeout = timeout;
+        _timeout = timeout,
+        _proxyBaseUrl = _normalizeBaseUrl(proxyBaseUrl),
+        _proxyToken = proxyToken.trim(),
+        _deviceIdProvider = deviceIdProvider;
 
-  static const String embeddingModel = 'gemini-embedding-001';
-  static const String answerModel = 'gemini-3.1-flash-lite';
+  static const String defaultProxyUrl = String.fromEnvironment('AI_PROXY_URL');
+  static const String defaultProxyToken =
+      String.fromEnvironment('AI_PROXY_TOKEN');
   static const int embeddingDim = 768;
-
-  static const String _baseUrl =
-      'https://generativelanguage.googleapis.com/v1beta/models';
 
   final http.Client _client;
   final Duration _timeout;
+  final String _proxyBaseUrl;
+  final String _proxyToken;
+  final Future<String> Function()? _deviceIdProvider;
 
-  /// Embeds [query] into a 768-dimensional vector using `gemini-embedding-001`.
-  Future<List<double>> embedQuery(String query, String apiKey) async {
-    final json = await _postJson(
-      _endpointUri(embeddingModel, 'embedContent', apiKey),
-      {
-        'model': 'models/$embeddingModel',
-        'content': {
-          'parts': [
-            {'text': query},
-          ],
-        },
-        'taskType': 'RETRIEVAL_QUERY',
-        'outputDimensionality': embeddingDim,
-      },
-    );
+  static String _normalizeBaseUrl(String raw) {
+    var trimmed = raw.trim();
+    while (trimmed.endsWith('/')) {
+      trimmed = trimmed.substring(0, trimmed.length - 1);
+    }
+    return trimmed;
+  }
+
+  /// Embeds [query] into a 768-dimensional vector via `POST /v1/embed`.
+  Future<List<double>> embedQuery(String query) async {
+    final json = await _postJson('/v1/embed', {'query': query});
 
     try {
       final embedding = json['embedding'] as Map<String, dynamic>;
@@ -76,42 +80,22 @@ class GeminiClient {
     } catch (_) {
       throw const GeminiException(
         GeminiErrorCode.parseError,
-        'Không thể đọc dữ liệu embedding từ Gemini. Vui lòng thử lại.',
+        'Không thể đọc dữ liệu embedding từ máy chủ AI. Vui lòng thử lại.',
       );
     }
   }
 
-  /// Generates a grounded Vietnamese [AiAnswer] from [query] and [contextBlock].
+  /// Generates a grounded Vietnamese [AiAnswer] from [query] and [contextBlock]
+  /// via `POST /v1/answer`.
   Future<AiAnswer> answerWithContext(
     String query,
     String contextBlock,
-    String apiKey,
   ) async {
-    final prompt = '''
-Bạn là trợ lý tra cứu Kinh Thánh tiếng Việt. Chỉ trả lời dựa trên ngữ cảnh được cung cấp dưới đây; nếu ngữ cảnh không đủ thông tin, hãy nói rõ.
-Trả về JSON hợp lệ theo đúng cấu trúc:
-{"answer": "câu trả lời ngắn gọn, chính xác bằng tiếng Việt", "references": [{"book_slug": "mã sách", "chapter": 1, "verse_start": 1, "verse_end": 1, "reason": "lý do trích dẫn"}]}
-
-Ngữ cảnh Kinh Thánh:
-$contextBlock
-
-Câu hỏi: $query
-''';
-
     final json = await _postJson(
-      _endpointUri(answerModel, 'generateContent', apiKey),
+      '/v1/answer',
       {
-        'contents': [
-          {
-            'parts': [
-              {'text': prompt},
-            ],
-          },
-        ],
-        'generationConfig': {
-          'responseMimeType': 'application/json',
-          'temperature': 0.2,
-        },
+        'query': query,
+        'contextBlock': contextBlock,
       },
     );
 
@@ -150,40 +134,48 @@ Câu hỏi: $query
     } catch (_) {
       throw const GeminiException(
         GeminiErrorCode.parseError,
-        'Phản hồi từ Gemini không đúng định dạng mong đợi. Vui lòng thử lại.',
+        'Phản hồi từ máy chủ AI không đúng định dạng mong đợi. Vui lòng thử lại.',
       );
     }
   }
 
-  /// Performs a lightweight embedding request to verify that [apiKey] works.
-  Future<bool> verifyApiKey(String apiKey) async {
-    await embedQuery('test', apiKey);
-    return true;
-  }
-
-  Uri _endpointUri(String model, String method, String apiKey) {
-    final trimmedKey = apiKey.trim();
-    if (trimmedKey.isEmpty) {
+  Uri _endpointUri(String path) {
+    if (_proxyBaseUrl.isEmpty) {
       throw const GeminiException(
-        GeminiErrorCode.invalidKey,
-        'Vui lòng nhập Gemini API key trước khi sử dụng.',
+        GeminiErrorCode.misconfigured,
+        'Chưa cấu hình địa chỉ máy chủ AI (AI_PROXY_URL). Vui lòng kiểm tra cấu hình bản dựng.',
       );
     }
-    return Uri.parse(
-      '$_baseUrl/$model:$method?key=${Uri.encodeQueryComponent(trimmedKey)}',
-    );
+    final uri = Uri.tryParse('$_proxyBaseUrl$path');
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
+      throw const GeminiException(
+        GeminiErrorCode.misconfigured,
+        'Địa chỉ máy chủ AI (AI_PROXY_URL) không hợp lệ.',
+      );
+    }
+    return uri;
   }
 
   Future<Map<String, dynamic>> _postJson(
-    Uri uri,
+    String path,
     Map<String, dynamic> body,
   ) async {
+    final uri = _endpointUri(path);
+    final deviceIdProvider = _deviceIdProvider;
+    final rawDeviceId =
+        deviceIdProvider != null ? (await deviceIdProvider()).trim() : '';
+    final deviceId = rawDeviceId.isNotEmpty ? rawDeviceId : 'anonymous';
+
     final http.Response response;
     try {
       response = await _client
           .post(
             uri,
-            headers: const {'Content-Type': 'application/json'},
+            headers: {
+              'Content-Type': 'application/json',
+              'X-App-Token': _proxyToken,
+              'X-Device-Id': deviceId,
+            },
             body: jsonEncode(body),
           )
           .timeout(_timeout);
@@ -195,39 +187,39 @@ Câu hỏi: $query
     } on TimeoutException {
       throw const GeminiException(
         GeminiErrorCode.networkError,
-        'Kết nối tới Gemini bị quá thời gian. Vui lòng thử lại.',
+        'Kết nối tới máy chủ AI bị quá thời gian. Vui lòng thử lại.',
       );
     } on http.ClientException {
       throw const GeminiException(
         GeminiErrorCode.networkError,
-        'Không thể kết nối tới máy chủ Gemini. Vui lòng kiểm tra mạng.',
+        'Không thể kết nối tới máy chủ AI. Vui lòng kiểm tra mạng.',
       );
     }
 
-    if (response.statusCode == 400 ||
-        response.statusCode == 401 ||
-        response.statusCode == 403) {
-      throw const GeminiException(
-        GeminiErrorCode.invalidKey,
-        'API key không hợp lệ hoặc chưa có quyền truy cập Gemini API. Vui lòng kiểm tra lại.',
+    if (response.statusCode == 429) {
+      final serverMessage = _extractErrorMessage(response.bodyBytes);
+      throw GeminiException(
+        GeminiErrorCode.quotaExceeded,
+        serverMessage ??
+            'Bạn đã vượt quá giới hạn lượt hỏi AI. Vui lòng thử lại sau.',
       );
     }
-    if (response.statusCode == 429) {
+    if (response.statusCode == 401 || response.statusCode == 403) {
       throw const GeminiException(
-        GeminiErrorCode.quotaExceeded,
-        'API key đã vượt quá hạn mức sử dụng (quota). Vui lòng thử lại sau.',
+        GeminiErrorCode.misconfigured,
+        'Ứng dụng chưa được xác thực với máy chủ AI. Vui lòng cập nhật hoặc kiểm tra cấu hình.',
       );
     }
     if (response.statusCode >= 500) {
       throw const GeminiException(
         GeminiErrorCode.serverError,
-        'Máy chủ Gemini đang gặp sự cố. Vui lòng thử lại sau.',
+        'Máy chủ AI đang gặp sự cố. Vui lòng thử lại sau.',
       );
     }
     if (response.statusCode != 200) {
       throw GeminiException(
         GeminiErrorCode.serverError,
-        'Yêu cầu Gemini thất bại (mã ${response.statusCode}). Vui lòng thử lại.',
+        'Yêu cầu AI thất bại (mã ${response.statusCode}). Vui lòng thử lại.',
       );
     }
 
@@ -240,8 +232,23 @@ Câu hỏi: $query
     } catch (_) {
       throw const GeminiException(
         GeminiErrorCode.parseError,
-        'Không thể phân tích dữ liệu JSON từ Gemini. Vui lòng thử lại.',
+        'Không thể phân tích dữ liệu JSON từ máy chủ AI. Vui lòng thử lại.',
       );
     }
+  }
+
+  String? _extractErrorMessage(List<int> bodyBytes) {
+    try {
+      final decoded = jsonDecode(utf8.decode(bodyBytes));
+      if (decoded is Map<String, dynamic>) {
+        final message = decoded['message'];
+        if (message is String && message.trim().isNotEmpty) {
+          return message.trim();
+        }
+      }
+    } catch (_) {
+      // Ignore malformed error body and fall back to default message.
+    }
+    return null;
   }
 }

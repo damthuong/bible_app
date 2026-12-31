@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:mobile_app/data/reader_db.dart';
 import 'package:mobile_app/models/bible_models.dart';
 import 'package:mobile_app/services/api_key_service.dart';
@@ -7,12 +6,12 @@ import 'package:mobile_app/services/gemini_client.dart';
 import 'package:mobile_app/services/graphrag_engine.dart';
 import 'package:mobile_app/services/knowledge_pack_service.dart';
 
-/// AI GraphRAG search screen with BYOK Gemini onboarding, grounded citations,
-/// related entities, and recent query history.
+/// AI GraphRAG search screen with grounded citations, related entities,
+/// and recent query history.
 class AiSearchScreen extends StatefulWidget {
   const AiSearchScreen({
     super.key,
-    required this.apiKeyService,
+    this.apiKeyService,
     required this.geminiClient,
     required this.knowledgePackService,
     required this.graphRagEngine,
@@ -24,7 +23,7 @@ class AiSearchScreen extends StatefulWidget {
     this.isActive = true,
   });
 
-  final ApiKeyService apiKeyService;
+  final ApiKeyService? apiKeyService;
   final GeminiClient geminiClient;
   final KnowledgePackService knowledgePackService;
   final GraphRagEngine graphRagEngine;
@@ -40,19 +39,14 @@ class AiSearchScreen extends StatefulWidget {
 }
 
 class _AiSearchScreenState extends State<AiSearchScreen> {
-  final TextEditingController _apiKeyController = TextEditingController();
   final TextEditingController _queryController = TextEditingController();
 
   bool _isInitializing = true;
-  bool _hasKey = false;
-  bool _isVerifyingKey = false;
   bool _isSearching = false;
   KnowledgePackStatus? _packStatus;
   AiAnswer? _currentAnswer;
   List<AiAnswer> _history = const [];
-  String? _keyError;
   String? _searchError;
-  bool _showInvalidKeyAction = false;
 
   @override
   void initState() {
@@ -78,92 +72,28 @@ class _AiSearchScreenState extends State<AiSearchScreen> {
 
   @override
   void dispose() {
-    _apiKeyController.dispose();
     _queryController.dispose();
     super.dispose();
   }
 
   Future<void> _refreshState() async {
-    final hasKey = await widget.apiKeyService.hasKey();
     final packStatus = await widget.knowledgePackService.getStatus();
     final history = await widget.readerDb.listAiHistory();
     if (!mounted) return;
     setState(() {
-      _hasKey = hasKey;
       _packStatus = packStatus;
       _history = history;
       _isInitializing = false;
     });
   }
 
-  Future<void> _pasteApiKey() async {
-    final data = await Clipboard.getData(Clipboard.kTextPlain);
-    final text = data?.text?.trim();
-    if (text != null && text.isNotEmpty && mounted) {
-      _apiKeyController.text = text;
-    }
-  }
-
-  Future<void> _verifyAndSaveKey() async {
-    final key = _apiKeyController.text.trim();
-    if (key.isEmpty) {
-      setState(() {
-        _keyError = 'Vui lòng nhập Gemini API Key trước khi lưu.';
-      });
-      return;
-    }
-
-    setState(() {
-      _isVerifyingKey = true;
-      _keyError = null;
-    });
-
-    try {
-      await widget.geminiClient.verifyApiKey(key);
-      await widget.apiKeyService.saveKey(key);
-      if (!mounted) return;
-      _apiKeyController.clear();
-      setState(() {
-        _hasKey = true;
-        _isVerifyingKey = false;
-        _searchError = null;
-        _showInvalidKeyAction = false;
-      });
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Đã xác thực và lưu Gemini API Key.')),
-      );
-    } on GeminiException catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _isVerifyingKey = false;
-        _keyError = e.message;
-      });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _isVerifyingKey = false;
-        _keyError = 'Không thể kiểm tra API Key lúc này. Vui lòng thử lại.';
-      });
-    }
-  }
-
   Future<void> _submitQuery() async {
     final query = _queryController.text.trim();
     if (query.isEmpty || _isSearching) return;
 
-    final apiKey = await widget.apiKeyService.readKey();
-    if (apiKey == null) {
-      if (!mounted) return;
-      setState(() {
-        _hasKey = false;
-      });
-      return;
-    }
-
     setState(() {
       _isSearching = true;
       _searchError = null;
-      _showInvalidKeyAction = false;
     });
 
     try {
@@ -173,7 +103,6 @@ class _AiSearchScreenState extends State<AiSearchScreen> {
         result = await widget.graphRagEngine.searchAndAnswer(
           dbPath: packStatus.dbPath,
           query: query,
-          apiKey: apiKey,
           embedQuery: widget.geminiClient.embedQuery,
           answerWithContext: widget.geminiClient.answerWithContext,
         );
@@ -181,7 +110,6 @@ class _AiSearchScreenState extends State<AiSearchScreen> {
         final fallback = await widget.geminiClient.answerWithContext(
           query,
           'Chưa cài đặt gói tri thức bible_knowledge.db. Đây là câu trả lời dự phòng chưa gắn ngữ cảnh GraphRAG đầy đủ.',
-          apiKey,
         );
         result = fallback.copyWith(
           answer:
@@ -204,7 +132,6 @@ class _AiSearchScreenState extends State<AiSearchScreen> {
       setState(() {
         _isSearching = false;
         _searchError = e.message;
-        _showInvalidKeyAction = e.code == GeminiErrorCode.invalidKey;
       });
     } catch (e) {
       if (!mounted) return;
@@ -233,10 +160,6 @@ class _AiSearchScreenState extends State<AiSearchScreen> {
           : ListView(
               padding: const EdgeInsets.all(16),
               children: [
-                if (!_hasKey) ...[
-                  _buildOnboardingCard(context),
-                  const SizedBox(height: 16),
-                ],
                 if (_packStatus?.isInstalled != true) ...[
                   _buildMissingPackBanner(context),
                   const SizedBox(height: 16),
@@ -256,72 +179,6 @@ class _AiSearchScreenState extends State<AiSearchScreen> {
                 ],
               ],
             ),
-    );
-  }
-
-  Widget _buildOnboardingCard(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return Card(
-      color: colorScheme.surfaceVariant.withOpacity(0.5),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              'Thiết lập Gemini API Key (miễn phí)',
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.bold,
-                  ),
-            ),
-            const SizedBox(height: 8),
-            const Text('Bước 1: Nhấn nút bên dưới để mở Google AI Studio.'),
-            const SizedBox(height: 4),
-            const Text('Bước 2: Tạo và sao chép Gemini API Key của bạn.'),
-            const SizedBox(height: 4),
-            const Text('Bước 3: Dán key vào ô dưới đây rồi nhấn "Lưu & Kiểm tra".'),
-            const SizedBox(height: 12),
-            FilledButton.tonalIcon(
-              onPressed: widget.apiKeyService.openAiStudioKeyPage,
-              icon: const Icon(Icons.open_in_new),
-              label: const Text('Lấy Gemini API Key miễn phí'),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              key: const Key('ai_api_key_field'),
-              controller: _apiKeyController,
-              obscureText: true,
-              decoration: InputDecoration(
-                labelText: 'Gemini API Key',
-                hintText: 'AIza...',
-                border: const OutlineInputBorder(),
-                suffixIcon: TextButton(
-                  onPressed: _pasteApiKey,
-                  child: const Text('Dán'),
-                ),
-              ),
-            ),
-            if (_keyError != null) ...[
-              const SizedBox(height: 8),
-              Text(
-                _keyError!,
-                style: TextStyle(color: colorScheme.error, fontSize: 13),
-              ),
-            ],
-            const SizedBox(height: 12),
-            FilledButton(
-              onPressed: _isVerifyingKey ? null : _verifyAndSaveKey,
-              child: _isVerifyingKey
-                  ? const SizedBox(
-                      height: 18,
-                      width: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Text('Lưu & Kiểm tra'),
-            ),
-          ],
-        ),
-      ),
     );
   }
 
@@ -380,7 +237,7 @@ class _AiSearchScreenState extends State<AiSearchScreen> {
             minLines: 1,
             maxLines: 4,
             textInputAction: TextInputAction.send,
-            onSubmitted: (_) => _hasKey ? _submitQuery() : null,
+            onSubmitted: (_) => _submitQuery(),
             decoration: const InputDecoration(
               labelText: 'Đặt câu hỏi Kinh Thánh',
               hintText: 'Ví dụ: Đức tin theo thư Hê-bơ-rơ là gì?',
@@ -391,7 +248,7 @@ class _AiSearchScreenState extends State<AiSearchScreen> {
         const SizedBox(width: 8),
         FilledButton(
           key: const Key('ai_submit_button'),
-          onPressed: (!_hasKey || _isSearching) ? null : _submitQuery,
+          onPressed: _isSearching ? null : _submitQuery,
           child: _isSearching
               ? const SizedBox(
                   height: 18,
@@ -410,22 +267,9 @@ class _AiSearchScreenState extends State<AiSearchScreen> {
       color: colorScheme.errorContainer,
       child: Padding(
         padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              _searchError!,
-              style: TextStyle(color: colorScheme.onErrorContainer),
-            ),
-            if (_showInvalidKeyAction) ...[
-              const SizedBox(height: 8),
-              TextButton.icon(
-                onPressed: widget.onOpenOfflineSettings,
-                icon: const Icon(Icons.key_outlined),
-                label: const Text('Kiểm tra API Key trong Cài đặt'),
-              ),
-            ],
-          ],
+        child: Text(
+          _searchError!,
+          style: TextStyle(color: colorScheme.onErrorContainer),
         ),
       ),
     );

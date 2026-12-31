@@ -1,43 +1,34 @@
+import 'dart:math';
+
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:url_launcher/url_launcher.dart';
 
-/// Manages the user's BYOK Gemini API key in secure storage and provides a
-/// one-tap helper to open Google AI Studio to create a key.
+/// Provides a stable per-device anonymous identifier stored in secure storage
+/// for AI proxy rate limiting.
 class ApiKeyService {
-  ApiKeyService({FlutterSecureStorage? storage})
-      : _storage = storage ?? const FlutterSecureStorage();
+  ApiKeyService({
+    FlutterSecureStorage? storage,
+    Random? random,
+  })  : _storage = storage ?? const FlutterSecureStorage(),
+        _random = random ?? Random.secure();
 
-  static const String _storageKey = 'gemini_api_key';
-
-  /// Official Google AI Studio page where users can create a free Gemini API key.
-  static final Uri aiStudioKeyUri =
-      Uri.parse('https://aistudio.google.com/apikey');
+  static const String _deviceIdKey = 'ai_device_id';
 
   final FlutterSecureStorage _storage;
+  final Random _random;
 
-  /// Persists [apiKey] after trimming surrounding whitespace.
-  Future<void> saveKey(String apiKey) async {
-    await _storage.write(key: _storageKey, value: apiKey.trim());
-  }
+  /// Returns the persisted 32-character hex device ID, creating and storing one
+  /// on first use.
+  Future<String> getOrCreateDeviceId() async {
+    final existing = await _storage.read(key: _deviceIdKey);
+    if (existing != null && existing.trim().isNotEmpty) {
+      return existing.trim();
+    }
 
-  /// Reads the stored API key, or returns `null` if none is saved.
-  Future<String?> readKey() async {
-    final value = await _storage.read(key: _storageKey);
-    if (value == null) return null;
-    final trimmed = value.trim();
-    return trimmed.isEmpty ? null : trimmed;
-  }
-
-  /// Removes the stored API key.
-  Future<void> deleteKey() async {
-    await _storage.delete(key: _storageKey);
-  }
-
-  /// Returns `true` when a non-empty API key is stored.
-  Future<bool> hasKey() async => (await readKey()) != null;
-
-  /// Opens [aiStudioKeyUri] in the device's external browser.
-  Future<bool> openAiStudioKeyPage() {
-    return launchUrl(aiStudioKeyUri, mode: LaunchMode.externalApplication);
+    final bytes = List<int>.generate(16, (_) => _random.nextInt(256));
+    final generated = bytes
+        .map((b) => b.toRadixString(16).padLeft(2, '0'))
+        .join();
+    await _storage.write(key: _deviceIdKey, value: generated);
+    return generated;
   }
 }

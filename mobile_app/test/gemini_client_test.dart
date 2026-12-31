@@ -60,37 +60,39 @@ class _FakeSecureStorage extends FlutterSecureStorage {
 
 void main() {
   group('ApiKeyService', () {
-    test('exposes AI Studio API key URI', () {
-      expect(
-        ApiKeyService.aiStudioKeyUri.toString(),
-        'https://aistudio.google.com/apikey',
-      );
+    test(
+        'getOrCreateDeviceId generates and persists a 32-char hex ID in secure storage',
+        () async {
+      final storage = _FakeSecureStorage();
+      final service = ApiKeyService(storage: storage);
+
+      final first = await service.getOrCreateDeviceId();
+      expect(first, matches(RegExp(r'^[0-9a-f]{32}$')));
+      expect(await storage.read(key: 'ai_device_id'), first);
+
+      final second = await service.getOrCreateDeviceId();
+      expect(second, first);
     });
 
-    test('saves (trimmed), reads, checks, and deletes API key', () async {
-      final service = ApiKeyService(storage: _FakeSecureStorage());
+    test('getOrCreateDeviceId returns pre-existing stored ID', () async {
+      final storage = _FakeSecureStorage();
+      await storage.write(key: 'ai_device_id', value: '  existing-device-id  ');
+      final service = ApiKeyService(storage: storage);
 
-      expect(await service.hasKey(), isFalse);
-      expect(await service.readKey(), isNull);
-
-      await service.saveKey('  AIza-test-key  ');
-      expect(await service.hasKey(), isTrue);
-      expect(await service.readKey(), 'AIza-test-key');
-
-      await service.deleteKey();
-      expect(await service.hasKey(), isFalse);
-      expect(await service.readKey(), isNull);
+      expect(await service.getOrCreateDeviceId(), 'existing-device-id');
     });
   });
 
   group('GeminiClient.embedQuery', () {
-    test('posts to gemini-embedding-001 with 768 dims and RETRIEVAL_QUERY',
+    test('posts to /v1/embed with X-App-Token and X-Device-Id headers',
         () async {
       late Uri capturedUri;
+      late Map<String, String> capturedHeaders;
       late Map<String, dynamic> capturedBody;
 
       final mockClient = MockClient((request) async {
         capturedUri = request.url;
+        capturedHeaders = request.headers;
         capturedBody = jsonDecode(request.body) as Map<String, dynamic>;
         return http.Response(
           jsonEncode({
@@ -102,15 +104,19 @@ void main() {
         );
       });
 
-      final client = GeminiClient(client: mockClient);
-      final vector = await client.embedQuery('tình yêu thương', 'my-api-key');
-
-      expect(
-        capturedUri.toString(),
-        'https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:embedContent?key=my-api-key',
+      final client = GeminiClient(
+        client: mockClient,
+        proxyBaseUrl: 'https://proxy.example.com/',
+        proxyToken: 'app-secret-token',
+        deviceIdProvider: () async => 'device-abc-123',
       );
-      expect(capturedBody['outputDimensionality'], 768);
-      expect(capturedBody['taskType'], 'RETRIEVAL_QUERY');
+      final vector = await client.embedQuery('tình yêu thương');
+
+      expect(capturedUri.toString(), 'https://proxy.example.com/v1/embed');
+      expect(capturedHeaders['Content-Type'], startsWith('application/json'));
+      expect(capturedHeaders['X-App-Token'], 'app-secret-token');
+      expect(capturedHeaders['X-Device-Id'], 'device-abc-123');
+      expect(capturedBody, {'query': 'tình yêu thương'});
       expect(vector.length, 768);
       expect(vector[1], closeTo(0.001, 1e-9));
     });
@@ -127,9 +133,13 @@ void main() {
         );
       });
 
-      final client = GeminiClient(client: mockClient);
+      final client = GeminiClient(
+        client: mockClient,
+        proxyBaseUrl: 'https://proxy.example.com',
+        proxyToken: 'token',
+      );
       expect(
-        () => client.embedQuery('query', 'key'),
+        () => client.embedQuery('query'),
         throwsA(
           isA<GeminiException>()
               .having((e) => e.code, 'code', GeminiErrorCode.parseError),
@@ -139,13 +149,15 @@ void main() {
   });
 
   group('GeminiClient.answerWithContext', () {
-    test('posts to gemini-3.1-flash-lite with JSON mime type and parses AiAnswer',
+    test('posts to /v1/answer with proxy headers and parses AiAnswer',
         () async {
       late Uri capturedUri;
+      late Map<String, String> capturedHeaders;
       late Map<String, dynamic> capturedBody;
 
       final mockClient = MockClient((request) async {
         capturedUri = request.url;
+        capturedHeaders = request.headers;
         capturedBody = jsonDecode(request.body) as Map<String, dynamic>;
         final innerJson = jsonEncode({
           'answer': 'Đức Chúa Trời yêu thương thế gian.',
@@ -177,21 +189,24 @@ void main() {
         );
       });
 
-      final client = GeminiClient(client: mockClient);
+      final client = GeminiClient(
+        client: mockClient,
+        proxyBaseUrl: 'https://proxy.example.com',
+        proxyToken: 'app-secret-token',
+        deviceIdProvider: () async => 'device-xyz',
+      );
       final result = await client.answerWithContext(
         'Tình yêu của Đức Chúa Trời là gì?',
         '[gi 3:16] Vì Đức Chúa Trời yêu thương thế gian...',
-        'my-api-key',
       );
 
-      expect(
-        capturedUri.toString(),
-        'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent?key=my-api-key',
-      );
-      final genConfig =
-          capturedBody['generationConfig'] as Map<String, dynamic>;
-      expect(genConfig['responseMimeType'], 'application/json');
-      expect(genConfig['temperature'], 0.2);
+      expect(capturedUri.toString(), 'https://proxy.example.com/v1/answer');
+      expect(capturedHeaders['X-App-Token'], 'app-secret-token');
+      expect(capturedHeaders['X-Device-Id'], 'device-xyz');
+      expect(capturedBody, {
+        'query': 'Tình yêu của Đức Chúa Trời là gì?',
+        'contextBlock': '[gi 3:16] Vì Đức Chúa Trời yêu thương thế gian...',
+      });
 
       expect(result, isA<AiAnswer>());
       expect(result.query, 'Tình yêu của Đức Chúa Trời là gì?');
@@ -211,30 +226,95 @@ void main() {
   });
 
   group('GeminiClient error handling', () {
-    for (final status in [400, 401, 403]) {
-      test('HTTP $status throws GeminiErrorCode.invalidKey', () async {
+    test('missing proxyBaseUrl throws GeminiErrorCode.misconfigured', () async {
+      var httpCalled = false;
+      final mockClient = MockClient((_) async {
+        httpCalled = true;
+        return http.Response('{}', 200);
+      });
+      final client = GeminiClient(
+        client: mockClient,
+        proxyBaseUrl: '   ',
+        proxyToken: 'token',
+      );
+
+      await expectLater(
+        () => client.embedQuery('test'),
+        throwsA(
+          isA<GeminiException>()
+              .having((e) => e.code, 'code', GeminiErrorCode.misconfigured)
+              .having((e) => e.message, 'message', contains('AI_PROXY_URL')),
+        ),
+      );
+      expect(httpCalled, isFalse);
+    });
+
+    for (final status in [401, 403]) {
+      test('HTTP $status throws GeminiErrorCode.misconfigured', () async {
         final mockClient =
-            MockClient((_) async => http.Response('{"error":{}}', status));
-        final client = GeminiClient(client: mockClient);
+            MockClient((_) async => http.Response('{"error":"unauthorized"}', status));
+        final client = GeminiClient(
+          client: mockClient,
+          proxyBaseUrl: 'https://proxy.example.com',
+          proxyToken: 'bad-token',
+        );
 
         expect(
-          () => client.embedQuery('test', 'bad-key'),
+          () => client.embedQuery('test'),
           throwsA(
             isA<GeminiException>()
-                .having((e) => e.code, 'code', GeminiErrorCode.invalidKey)
+                .having((e) => e.code, 'code', GeminiErrorCode.misconfigured)
                 .having((e) => e.message, 'message', isNotEmpty),
           ),
         );
       });
     }
 
-    test('HTTP 429 throws GeminiErrorCode.quotaExceeded', () async {
-      final mockClient =
-          MockClient((_) async => http.Response('{"error":{}}', 429));
-      final client = GeminiClient(client: mockClient);
+    test('HTTP 429 parses server message into GeminiErrorCode.quotaExceeded',
+        () async {
+      final mockClient = MockClient(
+        (_) async => http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'error': 'rate_limit_exceeded',
+              'message': 'Bạn đã dùng hết 30 lượt hỏi hôm nay.',
+            }),
+          ),
+          429,
+        ),
+      );
+      final client = GeminiClient(
+        client: mockClient,
+        proxyBaseUrl: 'https://proxy.example.com',
+        proxyToken: 'token',
+      );
 
       expect(
-        () => client.answerWithContext('q', 'ctx', 'key'),
+        () => client.answerWithContext('q', 'ctx'),
+        throwsA(
+          isA<GeminiException>()
+              .having((e) => e.code, 'code', GeminiErrorCode.quotaExceeded)
+              .having(
+                (e) => e.message,
+                'message',
+                'Bạn đã dùng hết 30 lượt hỏi hôm nay.',
+              ),
+        ),
+      );
+    });
+
+    test('HTTP 429 without message uses fallback Vietnamese quota message',
+        () async {
+      final mockClient =
+          MockClient((_) async => http.Response('{"error":"rate_limit_exceeded"}', 429));
+      final client = GeminiClient(
+        client: mockClient,
+        proxyBaseUrl: 'https://proxy.example.com',
+        proxyToken: 'token',
+      );
+
+      expect(
+        () => client.answerWithContext('q', 'ctx'),
         throwsA(
           isA<GeminiException>()
               .having((e) => e.code, 'code', GeminiErrorCode.quotaExceeded)
@@ -246,10 +326,14 @@ void main() {
     test('HTTP 500 throws GeminiErrorCode.serverError', () async {
       final mockClient =
           MockClient((_) async => http.Response('Internal Error', 500));
-      final client = GeminiClient(client: mockClient);
+      final client = GeminiClient(
+        client: mockClient,
+        proxyBaseUrl: 'https://proxy.example.com',
+        proxyToken: 'token',
+      );
 
       expect(
-        () => client.embedQuery('q', 'key'),
+        () => client.embedQuery('q'),
         throwsA(
           isA<GeminiException>()
               .having((e) => e.code, 'code', GeminiErrorCode.serverError),
@@ -261,10 +345,14 @@ void main() {
       final mockClient = MockClient((_) async {
         throw const SocketException('No internet');
       });
-      final client = GeminiClient(client: mockClient);
+      final client = GeminiClient(
+        client: mockClient,
+        proxyBaseUrl: 'https://proxy.example.com',
+        proxyToken: 'token',
+      );
 
       expect(
-        () => client.embedQuery('q', 'key'),
+        () => client.embedQuery('q'),
         throwsA(
           isA<GeminiException>()
               .having((e) => e.code, 'code', GeminiErrorCode.networkError),
@@ -276,10 +364,14 @@ void main() {
       final mockClient = MockClient((_) async {
         throw TimeoutException('Timed out');
       });
-      final client = GeminiClient(client: mockClient);
+      final client = GeminiClient(
+        client: mockClient,
+        proxyBaseUrl: 'https://proxy.example.com',
+        proxyToken: 'token',
+      );
 
       expect(
-        () => client.embedQuery('q', 'key'),
+        () => client.embedQuery('q'),
         throwsA(
           isA<GeminiException>()
               .having((e) => e.code, 'code', GeminiErrorCode.networkError),
@@ -290,10 +382,14 @@ void main() {
     test('malformed JSON throws GeminiErrorCode.parseError', () async {
       final mockClient =
           MockClient((_) async => http.Response('{not-valid-json', 200));
-      final client = GeminiClient(client: mockClient);
+      final client = GeminiClient(
+        client: mockClient,
+        proxyBaseUrl: 'https://proxy.example.com',
+        proxyToken: 'token',
+      );
 
       expect(
-        () => client.answerWithContext('q', 'ctx', 'key'),
+        () => client.answerWithContext('q', 'ctx'),
         throwsA(
           isA<GeminiException>()
               .having((e) => e.code, 'code', GeminiErrorCode.parseError),
@@ -319,45 +415,17 @@ void main() {
           200,
         );
       });
-      final client = GeminiClient(client: mockClient);
+      final client = GeminiClient(
+        client: mockClient,
+        proxyBaseUrl: 'https://proxy.example.com',
+        proxyToken: 'token',
+      );
 
       expect(
-        () => client.answerWithContext('q', 'ctx', 'key'),
+        () => client.answerWithContext('q', 'ctx'),
         throwsA(
           isA<GeminiException>()
               .having((e) => e.code, 'code', GeminiErrorCode.parseError),
-        ),
-      );
-    });
-  });
-
-  group('GeminiClient.verifyApiKey', () {
-    test('returns true when embedQuery succeeds', () async {
-      final mockClient = MockClient((_) async {
-        return http.Response(
-          jsonEncode({
-            'embedding': {
-              'values': List<double>.filled(768, 0.0),
-            },
-          }),
-          200,
-        );
-      });
-      final client = GeminiClient(client: mockClient);
-
-      expect(await client.verifyApiKey('valid-key'), isTrue);
-    });
-
-    test('throws GeminiException when key is invalid', () async {
-      final mockClient =
-          MockClient((_) async => http.Response('{"error":{}}', 401));
-      final client = GeminiClient(client: mockClient);
-
-      expect(
-        () => client.verifyApiKey('invalid-key'),
-        throwsA(
-          isA<GeminiException>()
-              .having((e) => e.code, 'code', GeminiErrorCode.invalidKey),
         ),
       );
     });

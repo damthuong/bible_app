@@ -65,7 +65,10 @@ class _BibleAppState extends State<BibleApp> {
     _knowledgePackService =
         widget.knowledgePackService ?? KnowledgePackService();
     _apiKeyService = widget.apiKeyService ?? ApiKeyService();
-    _geminiClient = widget.geminiClient ?? GeminiClient();
+    _geminiClient = widget.geminiClient ??
+        GeminiClient(
+          deviceIdProvider: _apiKeyService.getOrCreateDeviceId,
+        );
     _graphRagEngine = widget.graphRagEngine ?? GraphRagEngine();
     _ownsDb = widget.readerDb == null;
     _init();

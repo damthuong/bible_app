@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_app/data/httlvn_client.dart';
 import 'package:mobile_app/data/reader_db.dart';
@@ -19,35 +18,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 class _FakeApiKeyService extends ApiKeyService {
-  _FakeApiKeyService({String? initialKey}) : _key = initialKey;
-
-  String? _key;
-  int openAiStudioCalls = 0;
-
   @override
-  Future<void> saveKey(String apiKey) async {
-    _key = apiKey.trim();
-  }
-
-  @override
-  Future<String?> readKey() async {
-    final k = _key?.trim();
-    return (k == null || k.isEmpty) ? null : k;
-  }
-
-  @override
-  Future<void> deleteKey() async {
-    _key = null;
-  }
-
-  @override
-  Future<bool> hasKey() async => (await readKey()) != null;
-
-  @override
-  Future<bool> openAiStudioKeyPage() async {
-    openAiStudioCalls++;
-    return true;
-  }
+  Future<String> getOrCreateDeviceId() async =>
+      'test-device-id-0000000000000000';
 }
 
 class _FakeGeminiClient extends GeminiClient {
@@ -55,17 +28,9 @@ class _FakeGeminiClient extends GeminiClient {
 
   final GeminiException? errorToThrow;
   final List<AiCitation> fallbackCitations;
-  String? lastVerifiedKey;
 
   @override
-  Future<bool> verifyApiKey(String apiKey) async {
-    lastVerifiedKey = apiKey;
-    if (errorToThrow != null) throw errorToThrow!;
-    return true;
-  }
-
-  @override
-  Future<List<double>> embedQuery(String query, String apiKey) async {
+  Future<List<double>> embedQuery(String query) async {
     if (errorToThrow != null) throw errorToThrow!;
     return List<double>.filled(GeminiClient.embeddingDim, 0.1);
   }
@@ -74,7 +39,6 @@ class _FakeGeminiClient extends GeminiClient {
   Future<AiAnswer> answerWithContext(
     String query,
     String contextBlock,
-    String apiKey,
   ) async {
     if (errorToThrow != null) throw errorToThrow!;
     return AiAnswer(
@@ -166,9 +130,9 @@ class _FakeGraphRagEngine extends GraphRagEngine {
   Future<AiAnswer> searchAndAnswer({
     required String dbPath,
     required String query,
-    required String apiKey,
-    required EmbedQueryFn embedQuery,
-    required AnswerWithContextFn answerWithContext,
+    String apiKey = '',
+    required Function embedQuery,
+    required Function answerWithContext,
   }) async {
     return answerToReturn!;
   }
@@ -273,8 +237,18 @@ void main() {
   });
 
   testWidgets(
-    'AiSearchScreen shows 3-step Vietnamese guide and AI Studio button when no API key is saved',
+    'AiSearchScreen immediately shows question input without BYOK API key onboarding',
     (tester) async {
+      await readerDb.saveAiHistory(
+        AiAnswer(
+          query: 'Lịch sử mẫu',
+          answer: 'Câu trả lời lịch sử.',
+          citations: const [],
+          relatedEntities: const [],
+          createdAt: DateTime.utc(2026, 12, 31),
+        ),
+      );
+
       final apiKeyService = _FakeApiKeyService();
       final geminiClient = _FakeGeminiClient();
       final knowledgePackService = _FakeKnowledgePackService();
@@ -295,25 +269,21 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.textContaining('Bước 1'), findsOneWidget);
-      expect(find.textContaining('Bước 2'), findsOneWidget);
-      expect(find.textContaining('Bước 3'), findsOneWidget);
-      expect(find.text('Lấy Gemini API Key miễn phí'), findsOneWidget);
+      expect(find.byKey(const Key('ai_query_field')), findsOneWidget);
+      expect(find.text('Đặt câu hỏi Kinh Thánh'), findsOneWidget);
+      expect(find.text('Mở Cài đặt Offline'), findsOneWidget);
+      expect(find.text('Lịch sử hỏi gần đây'), findsOneWidget);
+      expect(find.text('Lịch sử mẫu'), findsOneWidget);
 
-      await tester.tap(find.text('Lấy Gemini API Key miễn phí'));
-      await tester.pump();
-      expect(apiKeyService.openAiStudioCalls, 1);
-
-      await tester.enterText(
-        find.byKey(const Key('ai_api_key_field')),
-        'AIzaTestKey123',
+      final submitBtn = tester.widget<FilledButton>(
+        find.byKey(const Key('ai_submit_button')),
       );
-      await tester.tap(find.text('Lưu & Kiểm tra'));
-      await tester.pumpAndSettle();
+      expect(submitBtn.onPressed, isNotNull);
 
-      expect(geminiClient.lastVerifiedKey, 'AIzaTestKey123');
-      expect(await apiKeyService.readKey(), 'AIzaTestKey123');
+      expect(find.byKey(const Key('ai_api_key_field')), findsNothing);
+      expect(find.text('Thiết lập Gemini API Key (miễn phí)'), findsNothing);
       expect(find.text('Lấy Gemini API Key miễn phí'), findsNothing);
+      expect(find.text('Lưu & Kiểm tra'), findsNothing);
     },
   );
 
@@ -387,7 +357,7 @@ void main() {
       );
       addTearDown(offlineManager.dispose);
 
-      final apiKeyService = _FakeApiKeyService(initialKey: 'AIzaValidKey');
+      final apiKeyService = _FakeApiKeyService();
       final geminiClient = _FakeGeminiClient();
       final graphRagEngine = _FakeGraphRagEngine(
         answerToReturn: AiAnswer(
@@ -529,6 +499,7 @@ void main() {
 
       expect(find.text('Tải gói tri thức'), findsOneWidget);
       expect(find.text('Nhập file từ máy (.db / .db.gz)'), findsOneWidget);
+      expect(find.text('Cài đặt Gemini API Key'), findsNothing);
 
       // Test importing a local Knowledge Pack file
       await tester.tap(find.text('Nhập file từ máy (.db / .db.gz)'));
@@ -607,7 +578,7 @@ void main() {
             readerDb: readerDb,
             httlvnClient: httlvnClient,
             offlineDownloadManager: offlineManager,
-            apiKeyService: _FakeApiKeyService(initialKey: 'AIzaValidKey'),
+            apiKeyService: _FakeApiKeyService(),
             geminiClient: _FakeGeminiClient(),
             knowledgePackService: knowledgePackService,
             graphRagEngine: _FakeGraphRagEngine(),
@@ -644,28 +615,15 @@ void main() {
   );
 
   testWidgets(
-    'AiSearchScreen supports Clipboard paste and shows Vietnamese error + settings action on GeminiException.invalidKey',
+    'AiSearchScreen displays Vietnamese quotaExceeded message from proxy without API key prompt',
     (tester) async {
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
-        if (call.method == 'Clipboard.getData') {
-          return <String, dynamic>{'text': 'AIzaClipboardKey'};
-        }
-        return null;
-      });
-      addTearDown(() {
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(SystemChannels.platform, null);
-      });
-
       final apiKeyService = _FakeApiKeyService();
       final geminiClient = _FakeGeminiClient(
         errorToThrow: const GeminiException(
-          GeminiErrorCode.invalidKey,
-          'API key không hợp lệ hoặc đã hết hạn.',
+          GeminiErrorCode.quotaExceeded,
+          'Bạn đã dùng hết 30 lượt hỏi hôm nay.',
         ),
       );
-      var openedSettings = 0;
 
       await tester.pumpWidget(
         MaterialApp(
@@ -676,32 +634,7 @@ void main() {
             graphRagEngine: _FakeGraphRagEngine(),
             readerDb: readerDb,
             onJumpToCitation: (_) {},
-            onOpenOfflineSettings: () => openedSettings++,
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      await tester.tap(find.text('Dán'));
-      await tester.pump();
-      await tester.tap(find.text('Lưu & Kiểm tra'));
-      await tester.pumpAndSettle();
-
-      expect(geminiClient.lastVerifiedKey, 'AIzaClipboardKey');
-      expect(find.text('API key không hợp lệ hoặc đã hết hạn.'), findsOneWidget);
-
-      await apiKeyService.saveKey('AIzaBadSavedKey');
-      await tester.pumpWidget(
-        MaterialApp(
-          home: AiSearchScreen(
-            key: UniqueKey(),
-            apiKeyService: apiKeyService,
-            geminiClient: geminiClient,
-            knowledgePackService: _FakeKnowledgePackService(),
-            graphRagEngine: _FakeGraphRagEngine(),
-            readerDb: readerDb,
-            onJumpToCitation: (_) {},
-            onOpenOfflineSettings: () => openedSettings++,
+            onOpenOfflineSettings: () {},
           ),
         ),
       );
@@ -714,9 +647,11 @@ void main() {
       await tester.tap(find.byKey(const Key('ai_submit_button')));
       await tester.pumpAndSettle();
 
-      expect(find.text('API key không hợp lệ hoặc đã hết hạn.'), findsOneWidget);
-      await tester.tap(find.text('Kiểm tra API Key trong Cài đặt'));
-      expect(openedSettings, 1);
+      expect(
+        find.text('Bạn đã dùng hết 30 lượt hỏi hôm nay.'),
+        findsOneWidget,
+      );
+      expect(find.text('Kiểm tra API Key trong Cài đặt'), findsNothing);
     },
   );
 
@@ -762,7 +697,7 @@ void main() {
   testWidgets(
     'AiSearchScreen fallback mode strips unverified citations when knowledge pack is missing',
     (tester) async {
-      final apiKeyService = _FakeApiKeyService(initialKey: 'AIzaValidKey');
+      final apiKeyService = _FakeApiKeyService();
       final geminiClient = _FakeGeminiClient(
         fallbackCitations: const [
           AiCitation(
