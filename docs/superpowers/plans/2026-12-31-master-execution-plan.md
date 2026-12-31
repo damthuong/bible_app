@@ -100,31 +100,31 @@ Chạy 1 lệnh CLI trên máy bạn: bible-kg build --all --delay 5.0
 ### Phase 0 — Chuẩn bị môi trường (Coordinator: Gemini Neon)
 | Mã | Trạng thái | Người nhận | Mô tả & Phạm vi file |
 |---|---|---|---|
-| `P0-T0` | `[ ] FREE` | — | `git init`, commit `.gitignore` + spec + plans trên `main`, tạo nhánh `feat/bible-graphrag`, kiểm tra `python --version` & `flutter doctor -v` (kiểm tra JDK 17 cho Android). |
+| `P0-T0` | `[x] DONE (b5ad634)` | `neon-coordinator` | `git init`, commit `.gitignore` + spec + plans trên `main`, tạo nhánh `feat/bible-graphrag`, kiểm tra `python --version` & `flutter doctor -v` (kiểm tra JDK 17 cho Android). |
 
 ### Phase 1 — Phân hệ 1: Python Knowledge Builder (`knowledge_builder/`)
 | Mã | Wave | Trạng thái | Người nhận | File độc quyền (không trùng với task khác) |
 |---|---|---|---|---|
-| `P1-T1` | 1.1 | `[ ] FREE` | — | `knowledge_builder/pyproject.toml`, `src/bible_kg/__init__.py`, `models.py`, `text_utils.py`, `tests/test_text_utils.py` |
-| `P1-T2` | 1.2 | `[ ] FREE` | — | `src/bible_kg/parser.py`, `crawler.py` (`concurrency=1, delay=5.0s`), `chunker.py`, `tests/test_parser_and_chunker.py` |
-| `P1-T3` | 1.2 | `[ ] FREE` | — | `src/bible_kg/schema.py` (hợp đồng 12 bảng SQLite + FTS5), `tests/test_schema.py` |
-| `P1-T4` | 1.3 | `[ ] FREE` | — | `src/bible_kg/kg_extractor.py` (`gemini-3.1-flash-lite`, gom theo đoạn, checkpoint/retry 429), `tests/test_kg_extractor.py` |
-| `P1-T6` | 1.3 | `[ ] FREE` | — | `src/bible_kg/embedder.py` (`gemini-embedding-001`, 768-dim L2 `int8`), `tests/test_embedder.py` |
-| `P1-T5` | 1.4 | `[ ] FREE` | — | `src/bible_kg/kg_merger.py` (gộp thực thể tiếng Việt/alias + trọng số quan hệ), `tests/test_kg_merger.py` |
-| `P1-T7` | 1.5 | `[ ] FREE` | — | `src/bible_kg/packer.py`, `cli.py` (`bible-kg build --books sa,gi` / `--all`), `tests/test_packer_and_cli.py` |
-| `G1-REV` | Gate 1 | `[ ] FREE` | — | **Gemini Neon** review toàn bộ Phân hệ 1 + kiểm chứng full `pytest` & schema hợp đồng |
+| `P1-T1` | 1.1 | `[x] DONE (48ee92c)` | `hydrogen-p1-t1` | `knowledge_builder/pyproject.toml`, `src/bible_kg/__init__.py`, `models.py`, `text_utils.py`, `tests/test_text_utils.py` |
+| `P1-T2` | 1.2 | `[x] DONE (ef6b8ce)` | `hydrogen-p1-t2` | `src/bible_kg/parser.py`, `crawler.py` (`concurrency=1, delay=5.0s`), `chunker.py`, `tests/test_parser_and_chunker.py` |
+| `P1-T3` | 1.2 | `[x] DONE (09a1fca)` | `hydrogen-p1-t3` | `src/bible_kg/schema.py` (hợp đồng 12 bảng SQLite + FTS5), `tests/test_schema.py` |
+| `P1-T4` | 1.3 | `[x] DONE (70645d8)` | `hydrogen-p1-t4` | `src/bible_kg/kg_extractor.py` (`gemini-3.1-flash-lite`, gom theo đoạn, checkpoint/retry 429), `tests/test_kg_extractor.py` |
+| `P1-T6` | 1.3 | `[x] DONE (5f9ef06)` | `hydrogen-p1-t6` | `src/bible_kg/embedder.py` (`gemini-embedding-001`, 768-dim L2 `int8`), `tests/test_embedder.py` |
+| `P1-T5` | 1.4 | `[x] DONE (1ea4027)` | `hydrogen-p1-t5` | `src/bible_kg/kg_merger.py` (gộp thực thể tiếng Việt/alias + trọng số quan hệ), `tests/test_kg_merger.py` |
+| `P1-T7` | 1.5 | `[x] DONE (aa43bf8)` | `hydrogen-p1-t7` | `src/bible_kg/packer.py`, `cli.py` (`bible-kg build --books sa,gi` / `--all`), `tests/test_packer_and_cli.py` |
+| `G1-REV` | Gate 1 | `[x] DONE (aa43bf8)` | `neon-gate1` | **Gemini Neon** review toàn bộ Phân hệ 1 + kiểm chứng full `pytest` & schema hợp đồng |
 
 ### Phase 2 — Phân hệ 2: Flutter Mobile App (`mobile_app/`)
 | Mã | Wave | Trạng thái | Người nhận | File độc quyền (không trùng với task khác) |
 |---|---|---|---|---|
-| `P2-T1` | 2.1 | `[ ] FREE` | — | `mobile_app/` scaffold (`flutter create`), `pubspec.yaml`, `lib/models/bible_models.dart`, `test/models_test.dart` |
-| `P2-T2` | 2.2 | `[ ] FREE` | — | `lib/data/httlvn_parser.dart`, `httlvn_client.dart`, `reader_db.dart`, `test/httlvn_parser_and_cache_test.dart` |
-| `P2-T4` | 2.2 | `[ ] FREE` | — | `lib/services/api_key_service.dart` (mở `aistudio.google.com/apikey` + `flutter_secure_storage`), `gemini_client.dart`, `test/gemini_client_test.dart` |
-| `P2-T5` | 2.2 | `[ ] FREE` | — | `lib/services/knowledge_pack_service.dart` (tải/nhập file, check SHA-256), `graphrag_engine.dart` (Isolate RRF + ground citation), `test/graphrag_engine_test.dart` |
-| `P2-T3` | 2.3 | `[ ] FREE` | — | `lib/services/reading_state_service.dart`, `offline_download_manager.dart` (checkpoint tạm dừng/tiếp tục), `test/offline_and_reading_state_test.dart` |
-| `P2-T6` | 2.4 | `[ ] FREE` | — | `lib/ui/reader/book_chapter_verse_picker.dart`, `reader_screen.dart`, `test/reader_screen_test.dart` |
-| `P2-T7` | 2.5 | `[ ] FREE` | — | `lib/ui/ai/ai_search_screen.dart`, `lib/ui/settings/offline_settings_screen.dart`, `lib/ui/home_shell.dart`, `lib/main.dart`, `test/ai_and_shell_navigation_test.dart` |
-| `G2-REV` | Gate 2 | `[ ] FREE` | — | **Gemini Neon** review toàn nhánh + kiểm chứng `flutter test` + `flutter build apk --debug` |
+| `P2-T1` | 2.1 | `[x] DONE (46d99fe)` | `hydrogen-p2-t1` | `mobile_app/` scaffold (`flutter create`), `pubspec.yaml`, `lib/models/bible_models.dart`, `test/models_test.dart` |
+| `P2-T2` | 2.2 | `[x] DONE (c42534e)` | `hydrogen-p2-t2` | `lib/data/httlvn_parser.dart`, `httlvn_client.dart`, `reader_db.dart`, `test/httlvn_parser_and_cache_test.dart` |
+| `P2-T4` | 2.2 | `[x] DONE (c4ca7f9)` | `hydrogen-p2-t4` | `lib/services/api_key_service.dart` (mở `aistudio.google.com/apikey` + `flutter_secure_storage`), `gemini_client.dart`, `test/gemini_client_test.dart` |
+| `P2-T5` | 2.2 | `[x] DONE (0780980)` | `hydrogen-p2-t5` | `lib/services/knowledge_pack_service.dart` (tải/nhập file, check SHA-256), `graphrag_engine.dart` (Isolate RRF + ground citation), `test/graphrag_engine_test.dart` |
+| `P2-T3` | 2.3 | `[x] DONE (88eff93)` | `hydrogen-p2-t3` | `lib/services/reading_state_service.dart`, `offline_download_manager.dart` (checkpoint tạm dừng/tiếp tục), `test/offline_and_reading_state_test.dart` |
+| `P2-T6` | 2.4 | `[x] DONE (4875837)` | `hydrogen-p2-t6` | `lib/ui/reader/book_chapter_verse_picker.dart`, `reader_screen.dart`, `test/reader_screen_test.dart` |
+| `P2-T7` | 2.5 | `[x] DONE (9ef6ce5)` | `hydrogen-p2-t7` | `lib/ui/ai/ai_search_screen.dart`, `lib/ui/settings/offline_settings_screen.dart`, `lib/ui/home_shell.dart`, `lib/main.dart`, `test/ai_and_shell_navigation_test.dart` |
+| `G2-REV` | Gate 2 | `[x] DONE (9ef6ce5)` | `neon-gate2` | **Gemini Neon** review toàn nhánh + kiểm chứng `flutter test` + `flutter build apk --debug` |
 
 ---
 
