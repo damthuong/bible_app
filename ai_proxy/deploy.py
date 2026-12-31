@@ -14,6 +14,7 @@ ENV_PATH = ROOT / ".env"
 WORKER_JS = Path(__file__).resolve().parent / "src" / "worker.js"
 SCRIPT_NAME = "bible-ai-proxy"
 KV_TITLE = "bible-ai-proxy-kv"
+R2_BUCKET_NAME = "bible-knowledge-pack"
 
 
 def load_env(path: Path) -> dict[str, str]:
@@ -25,7 +26,7 @@ def load_env(path: Path) -> dict[str, str]:
         if not line or line.startswith("#") or "=" not in line:
             continue
         k, v = line.split("=", 1)
-        env[k.strip()] = v.strip()
+        env[k.strip()] = v.strip().strip('"').strip("'")
     return env
 
 
@@ -35,6 +36,7 @@ def cf_request(
     path: str,
     body: bytes | dict | None = None,
     content_type: str | None = "application/json",
+    timeout: int = 30,
 ) -> dict:
     url = f"https://api.cloudflare.com/client/v4{path}"
     headers = {"Authorization": f"Bearer {token}"}
@@ -49,7 +51,7 @@ def cf_request(
 
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         err_body = exc.read().decode("utf-8", errors="replace")
@@ -95,26 +97,55 @@ def ensure_kv_namespace(token: str, account_id: str) -> str:
     return created["result"]["id"]
 
 
+def ensure_r2_bucket(
+    token: str,
+    account_id: str,
+    bucket_name: str = R2_BUCKET_NAME,
+) -> bool:
+    """Ensure the R2 bucket exists; return False with a warning if R2 is not enabled."""
+    try:
+        res = cf_request(token, "GET", f"/accounts/{account_id}/r2/buckets")
+        result = res.get("result", {})
+        buckets = result.get("buckets", []) if isinstance(result, dict) else result
+        if any(b.get("name") == bucket_name for b in buckets if isinstance(b, dict)):
+            return True
+        cf_request(
+            token,
+            "POST",
+            f"/accounts/{account_id}/r2/buckets",
+            {"name": bucket_name},
+        )
+        return True
+    except RuntimeError as exc:
+        print(f"R2_NOT_ENABLED: {exc}")
+        return False
+
+
 def upload_worker(
     token: str,
     account_id: str,
     kv_id: str,
     gemini_key: str,
     proxy_token: str,
+    r2_bucket_name: str | None = None,
 ) -> None:
     worker_source = WORKER_JS.read_text(encoding="utf-8")
+    bindings = [
+        {"type": "kv_namespace", "name": "RATE_LIMIT_KV", "namespace_id": kv_id},
+        {"type": "plain_text", "name": "GEMINI_EMBEDDING_MODEL", "text": "gemini-embedding-001"},
+        {"type": "plain_text", "name": "GEMINI_ANSWER_MODEL", "text": "gemini-3.1-flash-lite"},
+        {"type": "plain_text", "name": "DAILY_LIMIT", "text": "20"},
+        {"type": "plain_text", "name": "MINUTE_LIMIT", "text": "10"},
+        {"type": "secret_text", "name": "GEMINI_API_KEY", "text": gemini_key},
+        {"type": "secret_text", "name": "AI_PROXY_TOKEN", "text": proxy_token},
+    ]
+    if r2_bucket_name:
+        bindings.append({"type": "r2_bucket", "name": "PACK_BUCKET", "bucket_name": r2_bucket_name})
+
     metadata = {
         "main_module": "worker.js",
         "compatibility_date": "2026-01-01",
-        "bindings": [
-            {"type": "kv_namespace", "name": "RATE_LIMIT_KV", "namespace_id": kv_id},
-            {"type": "plain_text", "name": "GEMINI_EMBEDDING_MODEL", "text": "gemini-embedding-001"},
-            {"type": "plain_text", "name": "GEMINI_ANSWER_MODEL", "text": "gemini-3.1-flash-lite"},
-            {"type": "plain_text", "name": "DAILY_LIMIT", "text": "20"},
-            {"type": "plain_text", "name": "MINUTE_LIMIT", "text": "10"},
-            {"type": "secret_text", "name": "GEMINI_API_KEY", "text": gemini_key},
-            {"type": "secret_text", "name": "AI_PROXY_TOKEN", "text": proxy_token},
-        ],
+        "bindings": bindings,
     }
 
     boundary = "----BibleAiProxyBoundary7MA4YWxkTrZu0gW"
@@ -165,12 +196,23 @@ def main() -> int:
 
     subdomain = ensure_subdomain(cf_token, account_id)
     kv_id = ensure_kv_namespace(cf_token, account_id)
-    upload_worker(cf_token, account_id, kv_id, gemini_key, proxy_token)
+    r2_enabled = ensure_r2_bucket(cf_token, account_id, R2_BUCKET_NAME)
+    upload_worker(
+        cf_token,
+        account_id,
+        kv_id,
+        gemini_key,
+        proxy_token,
+        r2_bucket_name=R2_BUCKET_NAME if r2_enabled else None,
+    )
 
     worker_url = f"https://{SCRIPT_NAME}.{subdomain}.workers.dev"
-    print(f"DEPLOY_OK")
+    print("DEPLOY_OK")
     print(f"WORKER_URL={worker_url}")
     print(f"KV_ID={kv_id}")
+    print(f"R2_ENABLED={r2_enabled}")
+    if r2_enabled:
+        print(f"R2_BUCKET={R2_BUCKET_NAME}")
     return 0
 
 

@@ -165,6 +165,19 @@ def main() -> int:
         f"answer_preview={answer_text[:80]!r})"
     )
 
+    # 5. GET /pack/manifest.json (200 when R2 enabled and uploaded, 503 when R2 not enabled)
+    status_pack, _, body_pack = http_request(f"{base_url}/pack/manifest.json", method="GET")
+    if health.get("hasPackBucket"):
+        assert status_pack == 200, f"GET /pack/manifest.json expected 200, got {status_pack}: {body_pack}"
+        manifest = json.loads(body_pack)
+        assert manifest.get("gz_url") and manifest.get("download_url"), f"Missing pack URLs in manifest: {manifest}"
+        print(f"[PASS] 5. GET /pack/manifest.json -> 200 (version={manifest.get('bible_version')})")
+    else:
+        assert status_pack == 503, f"GET /pack/manifest.json expected 503 without R2, got {status_pack}: {body_pack}"
+        err_pack = json.loads(body_pack)
+        assert err_pack.get("error") == "pack_storage_unavailable", f"Unexpected 503 payload: {err_pack}"
+        print("[PASS] 5. GET /pack/manifest.json -> 503 (pack_storage_unavailable, R2 not enabled yet)")
+
     print("ALL SMOKE TESTS PASSED")
     return 0
 

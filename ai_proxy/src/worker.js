@@ -13,6 +13,17 @@ const EMBEDDING_DIM = 768;
 const DEFAULT_DAILY_LIMIT = 20;
 const DEFAULT_MINUTE_LIMIT = 10;
 
+const PACK_FILES = {
+  '/pack/manifest.json': {
+    key: 'manifest.json',
+    contentType: 'application/json; charset=utf-8',
+  },
+  '/pack/bible_knowledge.db.gz': {
+    key: 'bible_knowledge.db.gz',
+    contentType: 'application/gzip',
+  },
+};
+
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
@@ -101,6 +112,39 @@ export default {
         minuteLimit,
         hasGeminiKey: Boolean(env.GEMINI_API_KEY),
         hasKv: Boolean(env.RATE_LIMIT_KV),
+        hasPackBucket: Boolean(env.PACK_BUCKET),
+      });
+    }
+
+    const packFile = request.method === 'GET' ? PACK_FILES[url.pathname] : null;
+    if (packFile) {
+      if (!env.PACK_BUCKET) {
+        return jsonResponse(
+          {
+            error: 'pack_storage_unavailable',
+            message: 'Kho gói tri thức chưa được kích hoạt.',
+          },
+          503,
+        );
+      }
+      const obj = await env.PACK_BUCKET.get(packFile.key);
+      if (!obj) {
+        return jsonResponse(
+          {
+            error: 'pack_not_found',
+            message: 'Gói tri thức chưa được tải lên.',
+          },
+          404,
+        );
+      }
+      return new Response(obj.body, {
+        status: 200,
+        headers: {
+          'Content-Type': packFile.contentType,
+          'Content-Length': String(obj.size),
+          'Cache-Control': 'public, max-age=3600',
+          ...CORS_HEADERS,
+        },
       });
     }
 
@@ -229,7 +273,7 @@ export default {
             error: 'rate_limit_exceeded',
             scope: 'daily',
             limit: dailyLimit,
-            message: `Bạn đã dùng hết ${dailyLimit} lượt hỏi miễn phí hôm nay. Quay lại vào ngày mai hoặc nhập Gemini API Key riêng trong Cài đặt để hỏi không giới hạn.`,
+            message: `Bạn đã dùng hết ${dailyLimit} lượt hỏi miễn phí hôm nay. Vui lòng quay lại vào ngày mai.`,
           },
           429,
           {
