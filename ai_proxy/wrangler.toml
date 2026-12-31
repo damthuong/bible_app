@@ -1,0 +1,9 @@
+name = "bible-ai-proxy"
+main = "src/worker.js"
+compatibility_date = "2026-01-01"
+
+[vars]
+GEMINI_EMBEDDING_MODEL = "gemini-embedding-001"
+GEMINI_ANSWER_MODEL = "gemini-3.1-flash-lite"
+DAILY_LIMIT = "20"
+MINUTE_LIMIT = "10"
