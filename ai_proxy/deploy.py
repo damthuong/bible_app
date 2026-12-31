@@ -14,7 +14,6 @@ ENV_PATH = ROOT / ".env"
 WORKER_JS = Path(__file__).resolve().parent / "src" / "worker.js"
 SCRIPT_NAME = "bible-ai-proxy"
 KV_TITLE = "bible-ai-proxy-kv"
-R2_BUCKET_NAME = "bible-knowledge-pack"
 
 
 def load_env(path: Path) -> dict[str, str]:
@@ -97,37 +96,12 @@ def ensure_kv_namespace(token: str, account_id: str) -> str:
     return created["result"]["id"]
 
 
-def ensure_r2_bucket(
-    token: str,
-    account_id: str,
-    bucket_name: str = R2_BUCKET_NAME,
-) -> bool:
-    """Ensure the R2 bucket exists; return False with a warning if R2 is not enabled."""
-    try:
-        res = cf_request(token, "GET", f"/accounts/{account_id}/r2/buckets")
-        result = res.get("result", {})
-        buckets = result.get("buckets", []) if isinstance(result, dict) else result
-        if any(b.get("name") == bucket_name for b in buckets if isinstance(b, dict)):
-            return True
-        cf_request(
-            token,
-            "POST",
-            f"/accounts/{account_id}/r2/buckets",
-            {"name": bucket_name},
-        )
-        return True
-    except RuntimeError as exc:
-        print(f"R2_NOT_ENABLED: {exc}")
-        return False
-
-
 def upload_worker(
     token: str,
     account_id: str,
     kv_id: str,
     gemini_key: str,
     proxy_token: str,
-    r2_bucket_name: str | None = None,
 ) -> None:
     worker_source = WORKER_JS.read_text(encoding="utf-8")
     bindings = [
@@ -139,8 +113,6 @@ def upload_worker(
         {"type": "secret_text", "name": "GEMINI_API_KEY", "text": gemini_key},
         {"type": "secret_text", "name": "AI_PROXY_TOKEN", "text": proxy_token},
     ]
-    if r2_bucket_name:
-        bindings.append({"type": "r2_bucket", "name": "PACK_BUCKET", "bucket_name": r2_bucket_name})
 
     metadata = {
         "main_module": "worker.js",
@@ -196,23 +168,18 @@ def main() -> int:
 
     subdomain = ensure_subdomain(cf_token, account_id)
     kv_id = ensure_kv_namespace(cf_token, account_id)
-    r2_enabled = ensure_r2_bucket(cf_token, account_id, R2_BUCKET_NAME)
     upload_worker(
         cf_token,
         account_id,
         kv_id,
         gemini_key,
         proxy_token,
-        r2_bucket_name=R2_BUCKET_NAME if r2_enabled else None,
     )
 
     worker_url = f"https://{SCRIPT_NAME}.{subdomain}.workers.dev"
     print("DEPLOY_OK")
     print(f"WORKER_URL={worker_url}")
     print(f"KV_ID={kv_id}")
-    print(f"R2_ENABLED={r2_enabled}")
-    if r2_enabled:
-        print(f"R2_BUCKET={R2_BUCKET_NAME}")
     return 0
 
 
