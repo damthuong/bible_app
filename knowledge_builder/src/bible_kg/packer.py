@@ -55,6 +55,8 @@ def pack_knowledge_db(
     output_db = Path(output_db)
     if not staging_db.exists():
         raise FileNotFoundError(f"Staging DB not found: {staging_db}")
+    if staging_db.resolve() == output_db.resolve():
+        raise ValueError("staging_db and output_db must be different files.")
 
     output_db.parent.mkdir(parents=True, exist_ok=True)
     for suffix in ("", "-wal", "-shm"):

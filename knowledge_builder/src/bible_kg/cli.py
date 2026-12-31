@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Optional
 
 import typer
+import httpx
 from google import genai
 
 from bible_kg.chunker import chunk_chapter_into_passages
@@ -159,59 +160,84 @@ async def _run_crawl_async(
     concurrency: int,
 ) -> dict[str, int]:
     staging_db.parent.mkdir(parents=True, exist_ok=True)
-    crawler = BibleCrawler(
-        cache_dir=cache_dir,
-        concurrency=concurrency,
-        delay_sec=delay,
-    )
-    home_html = await crawler.fetch_home(version=version)
-    books = parse_books_from_home(home_html, version=version)
+    async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as http_client:
+        crawler = BibleCrawler(
+            cache_dir=cache_dir,
+            concurrency=concurrency,
+            delay_sec=delay,
+            client=http_client,
+        )
+        home_html = await crawler.fetch_home(version=version)
+        all_books = parse_books_from_home(home_html, version=version)
+        indexed_books = list(enumerate(all_books, start=1))
 
-    if book_filter is not None:
-        wanted = set(book_filter)
-        books = [book for book in books if book.slug in wanted]
-        if not books:
-            raise typer.BadParameter(f"No matching books found for: {','.join(book_filter)}")
-
-    conn = sqlite3.connect(staging_db)
-    try:
-        init_staging_db(conn)
-        with conn:
-            for book in books:
-                conn.execute(
-                    """
-                    INSERT INTO books (slug, name, testament, chapter_count)
-                    VALUES (?, ?, ?, ?)
-                    ON CONFLICT(slug) DO UPDATE SET
-                        name = excluded.name,
-                        testament = excluded.testament,
-                        chapter_count = excluded.chapter_count
-                    """,
-                    (book.slug, book.name, book.testament, book.chapter_count),
+        if book_filter is not None:
+            wanted = set(book_filter)
+            indexed_books = [
+                (canonical_id, book)
+                for canonical_id, book in indexed_books
+                if book.slug in wanted
+            ]
+            if not indexed_books:
+                raise typer.BadParameter(
+                    f"No matching books found for: {','.join(book_filter)}"
                 )
 
-        crawled = 0
-        skipped = 0
-        for book in books:
-            for chapter in range(1, book.chapter_count + 1):
-                done = conn.execute(
-                    """
-                    SELECT 1 FROM chapter_checkpoints
-                    WHERE book_slug = ? AND chapter = ? AND stage = 'crawl' AND status = 'done'
-                    """,
-                    (book.slug, chapter),
-                ).fetchone()
-                if done is not None:
-                    skipped += 1
-                    continue
+        conn = sqlite3.connect(staging_db)
+        try:
+            init_staging_db(conn)
+            with conn:
+                for canonical_id, book in indexed_books:
+                    conn.execute(
+                        """
+                        INSERT INTO books (id, slug, name, testament, chapter_count)
+                        VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT(slug) DO UPDATE SET
+                            id = excluded.id,
+                            name = excluded.name,
+                            testament = excluded.testament,
+                            chapter_count = excluded.chapter_count
+                        """,
+                        (
+                            canonical_id,
+                            book.slug,
+                            book.name,
+                            book.testament,
+                            book.chapter_count,
+                        ),
+                    )
 
-                html = await crawler.fetch_chapter(book.slug, chapter, version=version)
-                _save_crawled_chapter(conn, book.slug, chapter, html)
+            pending: list[tuple[str, int]] = []
+            skipped = 0
+            for _, book in indexed_books:
+                for chapter in range(1, book.chapter_count + 1):
+                    done = conn.execute(
+                        """
+                        SELECT 1 FROM chapter_checkpoints
+                        WHERE book_slug = ? AND chapter = ? AND stage = 'crawl' AND status = 'done'
+                        """,
+                        (book.slug, chapter),
+                    ).fetchone()
+                    if done is not None:
+                        skipped += 1
+                    else:
+                        pending.append((book.slug, chapter))
+
+            async def _fetch_one(slug: str, ch: int) -> tuple[str, int, str]:
+                html = await crawler.fetch_chapter(slug, ch, version=version)
+                return slug, ch, html
+
+            crawled = 0
+            for task in asyncio.as_completed(
+                [_fetch_one(slug, ch) for slug, ch in pending]
+            ):
+                slug, ch, html = await task
+                _save_crawled_chapter(conn, slug, ch, html)
                 crawled += 1
-    finally:
-        conn.close()
+        finally:
+            conn.close()
 
-    return {"books": len(books), "crawled": crawled, "skipped": skipped}
+    return {"books": len(indexed_books), "crawled": crawled, "skipped": skipped}
 
 
 @app.command("crawl")
@@ -364,6 +390,14 @@ def build_cmd(
             rpm=rpm,
             book_filter=book_filter,
         )
+        if extract_stats["failed"] > 0:
+            typer.echo(
+                f"KG extraction incomplete: processed={extract_stats['processed']}, "
+                f"skipped={extract_stats['skipped']}, failed={extract_stats['failed']}. "
+                "Re-run `bible-kg build` to resume.",
+                err=True,
+            )
+            raise typer.Exit(code=1)
         merge_stats = merge_knowledge_graph(conn)
         embed_stats = run_embed_stage(conn=conn, client=client)
     finally:

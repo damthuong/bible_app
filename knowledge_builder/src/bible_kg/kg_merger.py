@@ -120,6 +120,7 @@ def merge_knowledge_graph(conn: sqlite3.Connection) -> dict[str, int]:
         ).fetchall()
 
         # Clear derived KG tables cleanly for idempotent rebuilds.
+        conn.execute("DELETE FROM entity_embeddings")
         conn.execute("DELETE FROM entity_aliases")
         conn.execute("DELETE FROM entity_passages")
         conn.execute("DELETE FROM relations")

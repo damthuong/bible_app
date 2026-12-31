@@ -7,6 +7,7 @@ import sqlite3
 from pathlib import Path
 
 import httpx
+import pytest
 import respx
 from typer.testing import CliRunner
 
@@ -391,3 +392,152 @@ def test_cli_crawl_and_build_end_to_end(tmp_path: Path, monkeypatch):
     assert len(hits) == 1
     assert hits[0]["entities"]
     assert hits[0]["cross_references"]
+
+
+def test_pack_knowledge_db_rejects_same_staging_and_output_path(tmp_path: Path):
+    staging_db = tmp_path / "staging.db"
+    _seed_staging_db(staging_db, with_merged=True)
+    before_bytes = staging_db.read_bytes()
+
+    with pytest.raises(ValueError, match="different files"):
+        pack_knowledge_db(staging_db=staging_db, output_db=staging_db)
+
+    assert staging_db.read_bytes() == before_bytes
+
+
+def test_cli_crawl_preserves_canonical_book_ids_and_concurrent_fetch(tmp_path: Path):
+    home_html = """
+    <html><body>
+      <a href="/doc-kinh-thanh/sa/1?v=VI1934">Sáng-thế Ký</a>
+      <a href="/doc-kinh-thanh/gi/2?v=VI1934">Giăng</a>
+    </body></html>
+    """
+    sa_ch1 = '<div class="bible-read"><span class="verse sa_1_1"><sup>1</sup>Ban đầu.</span></div>'
+    gi_ch1 = '<div class="bible-read"><span class="verse gi_1_1"><sup>1</sup>Ban đầu có Ngôi Lời.</span></div>'
+    gi_ch2 = '<div class="bible-read"><span class="verse gi_2_1"><sup>1</sup>Tiệc cưới Ca-na.</span></div>'
+
+    runner = CliRunner()
+    staging_db = tmp_path / "staging.db"
+    cache_dir = tmp_path / "cache"
+
+    with respx.mock(assert_all_called=False) as router:
+        router.get("https://kinhthanh.httlvn.org/?v=VI1934").mock(
+            return_value=httpx.Response(200, text=home_html)
+        )
+        router.get("https://kinhthanh.httlvn.org/doc-kinh-thanh/gi/1?v=VI1934").mock(
+            return_value=httpx.Response(200, text=gi_ch1)
+        )
+        router.get("https://kinhthanh.httlvn.org/doc-kinh-thanh/gi/2?v=VI1934").mock(
+            return_value=httpx.Response(200, text=gi_ch2)
+        )
+        router.get("https://kinhthanh.httlvn.org/doc-kinh-thanh/sa/1?v=VI1934").mock(
+            return_value=httpx.Response(200, text=sa_ch1)
+        )
+
+        res_gi = runner.invoke(
+            app,
+            [
+                "crawl",
+                "--books",
+                "gi",
+                "--delay",
+                "0",
+                "--concurrency",
+                "2",
+                "--cache-dir",
+                str(cache_dir),
+                "--staging-db",
+                str(staging_db),
+            ],
+        )
+        assert res_gi.exit_code == 0, res_gi.output
+
+        res_sa = runner.invoke(
+            app,
+            [
+                "crawl",
+                "--books",
+                "sa",
+                "--delay",
+                "0",
+                "--concurrency",
+                "1",
+                "--cache-dir",
+                str(cache_dir),
+                "--staging-db",
+                str(staging_db),
+            ],
+        )
+        assert res_sa.exit_code == 0, res_sa.output
+
+    conn = sqlite3.connect(staging_db)
+    book_rows = conn.execute("SELECT id, slug FROM books ORDER BY id").fetchall()
+    gi_verses = conn.execute(
+        "SELECT chapter, verse FROM verses WHERE book_slug = 'gi' ORDER BY chapter, verse"
+    ).fetchall()
+    conn.close()
+
+    assert book_rows == [(1, "sa"), (2, "gi")]
+    assert gi_verses == [(1, 1), (2, 1)]
+
+
+def test_cli_build_aborts_nonzero_when_extract_kg_has_failures(tmp_path: Path, monkeypatch):
+    home_html = """
+    <html><body>
+      <a href="/doc-kinh-thanh/sa/1?v=VI1934">Sáng-thế Ký</a>
+    </body></html>
+    """
+    chapter_html = '<div class="bible-read"><span class="verse sa_1_1"><sup>1</sup>Ban đầu.</span></div>'
+
+    called_downstream: list[str] = []
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr("bible_kg.cli.genai.Client", lambda api_key: object())
+    monkeypatch.setattr(
+        "bible_kg.cli.run_extract_stage",
+        lambda **kwargs: {"processed": 0, "skipped": 0, "failed": 1},
+    )
+    monkeypatch.setattr(
+        "bible_kg.cli.merge_knowledge_graph",
+        lambda conn: called_downstream.append("merge"),
+    )
+    monkeypatch.setattr(
+        "bible_kg.cli.run_embed_stage",
+        lambda **kwargs: called_downstream.append("embed"),
+    )
+    monkeypatch.setattr(
+        "bible_kg.cli.pack_knowledge_db",
+        lambda **kwargs: called_downstream.append("pack"),
+    )
+
+    runner = CliRunner()
+    work_dir = tmp_path / "work"
+
+    with respx.mock(assert_all_called=False) as router:
+        router.get("https://kinhthanh.httlvn.org/?v=VI1934").mock(
+            return_value=httpx.Response(200, text=home_html)
+        )
+        router.get("https://kinhthanh.httlvn.org/doc-kinh-thanh/sa/1?v=VI1934").mock(
+            return_value=httpx.Response(200, text=chapter_html)
+        )
+
+        res = runner.invoke(
+            app,
+            [
+                "build",
+                "--books",
+                "sa",
+                "--delay",
+                "0",
+                "--rpm",
+                "0",
+                "--work-dir",
+                str(work_dir),
+            ],
+        )
+
+    assert res.exit_code == 1
+    assert "failed=1" in res.output
+    assert "bible-kg build" in res.output
+    assert called_downstream == []
+    assert not (work_dir / "bible_knowledge.db").exists()

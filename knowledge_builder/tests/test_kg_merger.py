@@ -284,3 +284,28 @@ def test_merge_empty_staging_tables_returns_zero_counts():
         "entity_passages": 0,
     }
     conn.close()
+
+
+def test_merge_clears_stale_entity_embeddings():
+    conn = sqlite3.connect(":memory:")
+    init_staging_db(conn)
+    p1_id, _ = _seed_base_bible_data(conn)
+
+    conn.execute(
+        """
+        INSERT INTO raw_entities (passage_id, name, type, aliases_json, description)
+        VALUES (?, 'Đa-vít', 'PERSON', '[]', 'Vua')
+        """,
+        (p1_id,),
+    )
+    conn.execute(
+        "INSERT INTO entity_embeddings (entity_id, vec) VALUES (1, ?)",
+        (b"\x01\x02\x03\x04",),
+    )
+    conn.commit()
+
+    merge_knowledge_graph(conn)
+
+    remaining = conn.execute("SELECT COUNT(*) FROM entity_embeddings").fetchone()[0]
+    assert remaining == 0
+    conn.close()
