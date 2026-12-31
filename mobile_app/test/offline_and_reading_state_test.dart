@@ -243,6 +243,43 @@ void main() {
     });
 
     testWidgets(
+      'disables 1-tap button when packManifestUrl is omitted and defaultPackManifestUrl is empty',
+      (tester) async {
+        expect(OfflineSettingsScreen.defaultPackManifestUrl, isEmpty);
+
+        final httlvnClient = _FakeHttlvnClient();
+        final manager = OfflineDownloadManager(
+          client: httlvnClient,
+          readerDb: db,
+          delay: Duration.zero,
+        );
+        addTearDown(manager.dispose);
+
+        final packService = _FakePackService();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: OfflineSettingsScreen(
+              knowledgePackService: packService,
+              offlineDownloadManager: manager,
+              readerDb: db,
+              httlvnClient: httlvnClient,
+              fontSize: 18.0,
+              themeMode: ThemeMode.system,
+              onFontSizeChanged: (_) {},
+              onThemeModeChanged: (_) {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final buttonFinder = find.byKey(const Key('download_pack_button'));
+        expect(buttonFinder, findsOneWidget);
+        expect(tester.widget<FilledButton>(buttonFinder).onPressed, isNull);
+      },
+    );
+
+    testWidgets(
       'disables 1-tap button when packManifestUrl is empty and keeps local import intact',
       (tester) async {
         final httlvnClient = _FakeHttlvnClient();

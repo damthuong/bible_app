@@ -45,14 +45,8 @@ class OfflineSettingsScreen extends StatefulWidget {
   final bool isActive;
   final String? packManifestUrl;
 
-  static String? _defaultPackManifestUrl() {
-    var base = GeminiClient.defaultProxyUrl.trim();
-    while (base.endsWith('/')) {
-      base = base.substring(0, base.length - 1);
-    }
-    if (base.isEmpty) return null;
-    return '$base/pack/manifest.json';
-  }
+  static const String defaultPackManifestUrl =
+      String.fromEnvironment('PACK_MANIFEST_URL');
 
   @override
   State<OfflineSettingsScreen> createState() => _OfflineSettingsScreenState();
@@ -70,9 +64,9 @@ class _OfflineSettingsScreenState extends State<OfflineSettingsScreen> {
 
   String? get _effectivePackManifestUrl {
     final raw =
-        (widget.packManifestUrl ?? OfflineSettingsScreen._defaultPackManifestUrl())
-            ?.trim();
-    if (raw == null || raw.isEmpty) return null;
+        (widget.packManifestUrl ?? OfflineSettingsScreen.defaultPackManifestUrl)
+            .trim();
+    if (raw.isEmpty) return null;
     return raw;
   }
 
