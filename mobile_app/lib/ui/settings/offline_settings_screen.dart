@@ -6,10 +6,12 @@ import 'package:mobile_app/data/httlvn_client.dart';
 import 'package:mobile_app/data/reader_db.dart';
 import 'package:mobile_app/models/bible_models.dart';
 import 'package:mobile_app/services/api_key_service.dart';
+import 'package:mobile_app/services/app_update_service.dart';
 import 'package:mobile_app/services/gemini_client.dart';
 import 'package:mobile_app/services/knowledge_pack_service.dart';
 import 'package:mobile_app/services/offline_download_manager.dart';
 import 'package:mobile_app/ui/reader/reader_screen.dart';
+import 'package:mobile_app/ui/widgets/app_update_dialog.dart';
 import 'package:sqflite/sqflite.dart';
 
 /// Offline Knowledge Pack, Bible chapter cache, and reader preferences screen.
@@ -29,6 +31,7 @@ class OfflineSettingsScreen extends StatefulWidget {
     this.pickKnowledgePackFile,
     this.isActive = true,
     this.packManifestUrl,
+    this.appUpdateService,
   });
 
   final KnowledgePackService knowledgePackService;
@@ -44,6 +47,7 @@ class OfflineSettingsScreen extends StatefulWidget {
   final Future<String?> Function()? pickKnowledgePackFile;
   final bool isActive;
   final String? packManifestUrl;
+  final AppUpdateService? appUpdateService;
 
   static const String defaultPackManifestUrl =
       String.fromEnvironment('PACK_MANIFEST_URL');
@@ -61,6 +65,7 @@ class _OfflineSettingsScreenState extends State<OfflineSettingsScreen> {
   double? _packDownloadProgress;
   String? _packMessage;
   String? _packError;
+  bool _isCheckingAppUpdate = false;
 
   String? get _effectivePackManifestUrl {
     final raw =
@@ -363,6 +368,40 @@ class _OfflineSettingsScreenState extends State<OfflineSettingsScreen> {
     return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
   }
 
+  Future<void> _checkAppUpdate() async {
+    final service = widget.appUpdateService;
+    if (service == null || _isCheckingAppUpdate) return;
+    setState(() => _isCheckingAppUpdate = true);
+    try {
+      final info = await service.checkForUpdate();
+      if (!mounted) return;
+      setState(() => _isCheckingAppUpdate = false);
+      if (info != null) {
+        await showAppUpdateDialog(
+          context,
+          info: info,
+          updateService: service,
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Bạn đang dùng phiên bản mới nhất.'),
+          ),
+        );
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _isCheckingAppUpdate = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Không thể kiểm tra cập nhật lúc này. Vui lòng thử lại sau.',
+          ),
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -375,6 +414,10 @@ class _OfflineSettingsScreenState extends State<OfflineSettingsScreen> {
           _buildOfflineBibleCard(context),
           const SizedBox(height: 16),
           _buildDisplayAndAttributionCard(context),
+          if (widget.appUpdateService != null) ...[
+            const SizedBox(height: 16),
+            _buildAppUpdateCard(context),
+          ],
         ],
       ),
     );
@@ -658,6 +701,47 @@ class _OfflineSettingsScreenState extends State<OfflineSettingsScreen> {
             Text(
               'Nguồn dữ liệu Kinh Thánh: https://kinhthanh.httlvn.org/ (Hội Thánh Tin Lành Việt Nam)',
               style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAppUpdateCard(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Cập nhật ứng dụng',
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.bold,
+                  ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Kiểm tra phiên bản mới từ GitHub Releases.',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              key: const Key('check_app_update_button'),
+              onPressed: _isCheckingAppUpdate ? null : _checkAppUpdate,
+              icon: _isCheckingAppUpdate
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.system_update_outlined),
+              label: Text(
+                _isCheckingAppUpdate
+                    ? 'Đang kiểm tra...'
+                    : 'Kiểm tra cập nhật',
+              ),
             ),
           ],
         ),

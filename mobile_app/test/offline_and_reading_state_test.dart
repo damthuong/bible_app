@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_app/data/httlvn_client.dart';
 import 'package:mobile_app/data/reader_db.dart';
 import 'package:mobile_app/models/bible_models.dart';
+import 'package:mobile_app/services/app_update_service.dart';
 import 'package:mobile_app/services/knowledge_pack_service.dart';
 import 'package:mobile_app/services/offline_download_manager.dart';
 import 'package:mobile_app/services/reading_state_service.dart';
@@ -473,6 +475,232 @@ void main() {
       },
     );
   });
+
+  group('OfflineSettingsScreen app update check', () {
+    late ReaderDb db;
+
+    setUp(() async {
+      db = await ReaderDb.open(
+        dbPath: inMemoryDatabasePath,
+        factory: databaseFactoryFfi,
+      );
+    });
+
+    tearDown(() async {
+      await db.close();
+    });
+
+    testWidgets(
+      'tapping Kiểm tra cập nhật shows up-to-date SnackBar when checkForUpdate returns null',
+      (tester) async {
+        final httlvnClient = _FakeHttlvnClient();
+        final manager = OfflineDownloadManager(
+          client: httlvnClient,
+          readerDb: db,
+          delay: Duration.zero,
+        );
+        addTearDown(manager.dispose);
+
+        final updateService = _FakeAppUpdateService(infoToReturn: null);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: OfflineSettingsScreen(
+              knowledgePackService: _FakePackService(),
+              offlineDownloadManager: manager,
+              readerDb: db,
+              httlvnClient: httlvnClient,
+              fontSize: 18.0,
+              themeMode: ThemeMode.system,
+              onFontSizeChanged: (_) {},
+              onThemeModeChanged: (_) {},
+              appUpdateService: updateService,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final buttonFinder = find.byKey(const Key('check_app_update_button'));
+        await tester.dragUntilVisible(
+          buttonFinder,
+          find.byType(ListView),
+          const Offset(0, -300),
+        );
+        await tester.tap(buttonFinder);
+        await tester.pumpAndSettle();
+
+        expect(updateService.checkCalls, 1);
+        expect(find.text('Bạn đang dùng phiên bản mới nhất.'), findsOneWidget);
+        expect(find.byType(SnackBar), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'tapping Kiểm tra cập nhật opens dialog on update and downloads + installs APK',
+      (tester) async {
+        final httlvnClient = _FakeHttlvnClient();
+        final manager = OfflineDownloadManager(
+          client: httlvnClient,
+          readerDb: db,
+          delay: Duration.zero,
+        );
+        addTearDown(manager.dispose);
+
+        const updateInfo = AppUpdateInfo(
+          currentVersion: '1.0.0',
+          latestVersion: '1.2.0',
+          tagName: 'v1.2.0',
+          releaseNotes: 'Sửa lỗi và cải thiện hiệu năng.',
+          apkDownloadUrl: 'https://example.com/app-release.apk',
+          apkSizeBytes: 2048,
+          htmlUrl: 'https://github.com/damthuong/bible_app/releases/tag/v1.2.0',
+        );
+        final downloadCompleter = Completer<File>();
+        final updateService = _FakeAppUpdateService(
+          infoToReturn: updateInfo,
+          downloadCompleter: downloadCompleter,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: OfflineSettingsScreen(
+              knowledgePackService: _FakePackService(),
+              offlineDownloadManager: manager,
+              readerDb: db,
+              httlvnClient: httlvnClient,
+              fontSize: 18.0,
+              themeMode: ThemeMode.system,
+              onFontSizeChanged: (_) {},
+              onThemeModeChanged: (_) {},
+              appUpdateService: updateService,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final checkButton = find.byKey(const Key('check_app_update_button'));
+        await tester.dragUntilVisible(
+          checkButton,
+          find.byType(ListView),
+          const Offset(0, -300),
+        );
+        await tester.tap(checkButton);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Có phiên bản mới (v1.2.0)'), findsOneWidget);
+        expect(find.text('Phiên bản hiện tại: 1.0.0'), findsOneWidget);
+        expect(find.text('Sửa lỗi và cải thiện hiệu năng.'), findsOneWidget);
+
+        final confirmButton = find.byKey(const Key('confirm_update_button'));
+        await tester.tap(confirmButton);
+        await tester.pump();
+
+        expect(find.byType(LinearProgressIndicator), findsOneWidget);
+        expect(find.text('Đang tải bản cập nhật... 50%'), findsOneWidget);
+        expect(
+          tester.widget<FilledButton>(confirmButton).onPressed,
+          isNull,
+        );
+
+        downloadCompleter.complete(File('/tmp/updates/app-release.apk'));
+        await tester.pumpAndSettle();
+
+        expect(updateService.installedPaths, ['/tmp/updates/app-release.apk']);
+        expect(find.text('Có phiên bản mới (v1.2.0)'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'tapping Kiểm tra cập nhật shows error SnackBar when checkForUpdate throws',
+      (tester) async {
+        final httlvnClient = _FakeHttlvnClient();
+        final manager = OfflineDownloadManager(
+          client: httlvnClient,
+          readerDb: db,
+          delay: Duration.zero,
+        );
+        addTearDown(manager.dispose);
+
+        final updateService = _FakeAppUpdateService(shouldFailCheck: true);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: OfflineSettingsScreen(
+              knowledgePackService: _FakePackService(),
+              offlineDownloadManager: manager,
+              readerDb: db,
+              httlvnClient: httlvnClient,
+              fontSize: 18.0,
+              themeMode: ThemeMode.system,
+              onFontSizeChanged: (_) {},
+              onThemeModeChanged: (_) {},
+              appUpdateService: updateService,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final buttonFinder = find.byKey(const Key('check_app_update_button'));
+        await tester.dragUntilVisible(
+          buttonFinder,
+          find.byType(ListView),
+          const Offset(0, -300),
+        );
+        await tester.tap(buttonFinder);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text(
+            'Không thể kiểm tra cập nhật lúc này. Vui lòng thử lại sau.',
+          ),
+          findsOneWidget,
+        );
+      },
+    );
+  });
+}
+
+class _FakeAppUpdateService extends AppUpdateService {
+  _FakeAppUpdateService({
+    this.infoToReturn,
+    this.shouldFailCheck = false,
+    this.downloadCompleter,
+  });
+
+  final AppUpdateInfo? infoToReturn;
+  final bool shouldFailCheck;
+  final Completer<File>? downloadCompleter;
+
+  int checkCalls = 0;
+  final List<String> installedPaths = [];
+
+  @override
+  Future<AppUpdateInfo?> checkForUpdate() async {
+    checkCalls++;
+    if (shouldFailCheck) {
+      throw const HttpException('Network unreachable');
+    }
+    return infoToReturn;
+  }
+
+  @override
+  Future<File> downloadApk(
+    AppUpdateInfo info, {
+    void Function(double progress)? onProgress,
+  }) async {
+    onProgress?.call(0.5);
+    if (downloadCompleter != null) {
+      return downloadCompleter!.future;
+    }
+    onProgress?.call(1.0);
+    return File('/tmp/updates/app-release.apk');
+  }
+
+  @override
+  Future<bool> installApk(String apkPath) async {
+    installedPaths.add(apkPath);
+    return true;
+  }
 }
 
 class _FakePackService extends KnowledgePackService {

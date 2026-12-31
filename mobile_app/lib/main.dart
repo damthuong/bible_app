@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:mobile_app/data/httlvn_client.dart';
 import 'package:mobile_app/data/reader_db.dart';
 import 'package:mobile_app/services/api_key_service.dart';
+import 'package:mobile_app/services/app_update_service.dart';
 import 'package:mobile_app/services/gemini_client.dart';
 import 'package:mobile_app/services/graphrag_engine.dart';
 import 'package:mobile_app/services/knowledge_pack_service.dart';
@@ -26,6 +27,7 @@ class BibleApp extends StatefulWidget {
     this.apiKeyService,
     this.geminiClient,
     this.graphRagEngine,
+    this.appUpdateService,
   });
 
   final ReaderDb? readerDb;
@@ -35,6 +37,7 @@ class BibleApp extends StatefulWidget {
   final ApiKeyService? apiKeyService;
   final GeminiClient? geminiClient;
   final GraphRagEngine? graphRagEngine;
+  final AppUpdateService? appUpdateService;
 
   @override
   State<BibleApp> createState() => _BibleAppState();
@@ -47,6 +50,7 @@ class _BibleAppState extends State<BibleApp> {
   late final ApiKeyService _apiKeyService;
   late final GeminiClient _geminiClient;
   late final GraphRagEngine _graphRagEngine;
+  late final AppUpdateService _appUpdateService;
 
   ReaderDb? _readerDb;
   late final bool _ownsDb;
@@ -70,6 +74,7 @@ class _BibleAppState extends State<BibleApp> {
           deviceIdProvider: _apiKeyService.getOrCreateDeviceId,
         );
     _graphRagEngine = widget.graphRagEngine ?? GraphRagEngine();
+    _appUpdateService = widget.appUpdateService ?? AppUpdateService();
     _ownsDb = widget.readerDb == null;
     _init();
   }
@@ -170,6 +175,7 @@ class _BibleAppState extends State<BibleApp> {
               onToggleTheme: _toggleTheme,
               onFontSizeChanged: _updateFontSize,
               onThemeModeChanged: _updateThemeMode,
+              appUpdateService: _appUpdateService,
             )
           : const Scaffold(
               body: Center(child: CircularProgressIndicator()),

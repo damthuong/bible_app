@@ -3,6 +3,7 @@ import 'package:mobile_app/data/httlvn_client.dart';
 import 'package:mobile_app/data/reader_db.dart';
 import 'package:mobile_app/models/bible_models.dart';
 import 'package:mobile_app/services/api_key_service.dart';
+import 'package:mobile_app/services/app_update_service.dart';
 import 'package:mobile_app/services/gemini_client.dart';
 import 'package:mobile_app/services/graphrag_engine.dart';
 import 'package:mobile_app/services/knowledge_pack_service.dart';
@@ -11,6 +12,7 @@ import 'package:mobile_app/services/reading_state_service.dart';
 import 'package:mobile_app/ui/ai/ai_search_screen.dart';
 import 'package:mobile_app/ui/reader/reader_screen.dart';
 import 'package:mobile_app/ui/settings/offline_settings_screen.dart';
+import 'package:mobile_app/ui/widgets/app_update_dialog.dart';
 
 /// 3-tab root shell keeping Reader, AI Search, and Offline/Settings alive in an IndexedStack.
 class HomeShell extends StatefulWidget {
@@ -30,6 +32,7 @@ class HomeShell extends StatefulWidget {
     required this.onToggleTheme,
     required this.onFontSizeChanged,
     required this.onThemeModeChanged,
+    this.appUpdateService,
   });
 
   final ReaderController readerController;
@@ -46,6 +49,7 @@ class HomeShell extends StatefulWidget {
   final VoidCallback onToggleTheme;
   final ValueChanged<double> onFontSizeChanged;
   final ValueChanged<ThemeMode> onThemeModeChanged;
+  final AppUpdateService? appUpdateService;
 
   @override
   State<HomeShell> createState() => _HomeShellState();
@@ -55,6 +59,32 @@ class _HomeShellState extends State<HomeShell> {
   int _currentIndex = 0;
   String? _prefilledAiQuery;
   int _prefillNonce = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.appUpdateService != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _checkStartupUpdate();
+      });
+    }
+  }
+
+  Future<void> _checkStartupUpdate() async {
+    final service = widget.appUpdateService;
+    if (service == null || !mounted) return;
+    try {
+      final info = await service.checkForUpdate();
+      if (!mounted || info == null) return;
+      await showAppUpdateDialog(
+        context,
+        info: info,
+        updateService: service,
+      );
+    } catch (_) {
+      // Ignore startup update errors so offline launches stay smooth.
+    }
+  }
 
   void _jumpToCitation(AiCitation citation) {
     setState(() {
@@ -123,6 +153,7 @@ class _HomeShellState extends State<HomeShell> {
             themeMode: widget.themeMode,
             onFontSizeChanged: widget.onFontSizeChanged,
             onThemeModeChanged: widget.onThemeModeChanged,
+            appUpdateService: widget.appUpdateService,
             isActive: _currentIndex == 2,
           ),
         ],
