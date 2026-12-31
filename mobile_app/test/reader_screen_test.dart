@@ -12,25 +12,27 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 class _FakeHttlvnClient extends HttlvnClient {
-  _FakeHttlvnClient({this.shouldFail = false});
+  _FakeHttlvnClient({
+    this.shouldFail = false,
+    this.versionsResponse,
+  });
 
   final bool shouldFail;
+  final List<BibleVersion>? versionsResponse;
 
   int fetchChapterCalls = 0;
   int fetchBooksCalls = 0;
   int fetchVersionsCalls = 0;
 
-  int get totalNetworkCalls =>
-      fetchChapterCalls + fetchBooksCalls + fetchVersionsCalls;
-
   @override
   Future<List<BibleVersion>> fetchVersions() async {
     fetchVersionsCalls++;
     if (shouldFail) throw Exception('Offline');
-    return const [
-      BibleVersion(code: 'VI1934', name: 'Truyền Thống 1934'),
-      BibleVersion(code: 'BD2011', name: 'Bản Dịch 2011'),
-    ];
+    return versionsResponse ??
+        const [
+          BibleVersion(code: 'VI1934', name: 'Truyền Thống 1934'),
+          BibleVersion(code: 'BD2011', name: 'Bản Dịch 2011'),
+        ];
   }
 
   @override
@@ -178,7 +180,9 @@ void main() {
       await tester.pumpWidget(buildReaderApp(controller: controller));
       await tester.pumpAndSettle();
 
-      expect(client.totalNetworkCalls, 0);
+      expect(client.fetchChapterCalls, 0);
+      expect(client.fetchBooksCalls, 0);
+      expect(controller.versions, ReaderController.defaultVersions);
       expect(controller.position, savedPos);
       expect(find.text('Giăng 3'), findsOneWidget);
       expect(find.text('Tình yêu thương của Đức Chúa Trời'), findsOneWidget);
@@ -237,6 +241,22 @@ void main() {
       expect(
         find.textContaining('Ban đầu Đức Chúa Trời dựng nên trời đất.'),
         findsOneWidget,
+      );
+
+      // Switching directly from offline fallback to VI1934 clears the stale banner
+      await controller.jumpTo(
+        const ReadingPosition(
+          versionCode: 'VI1934',
+          bookSlug: 'sa',
+          chapter: 1,
+          anchorVerse: 1,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(controller.offlineBanner, isNull);
+      expect(
+        find.text('Đang ngoại tuyến — hiển thị tạm bản VI1934 offline'),
+        findsNothing,
       );
 
       // Jump to an uncached chapter that is also absent from knowledge pack
@@ -526,6 +546,43 @@ void main() {
       await tester.tap(find.byIcon(Icons.dark_mode));
       await tester.pump();
       expect(themeToggled, isTrue);
+    },
+  );
+
+  testWidgets(
+    'initialize populates versions from fetchVersions() online and falls back to defaultVersions offline',
+    (tester) async {
+      final onlineVersions = List.generate(
+        18,
+        (i) => BibleVersion(code: 'V${i + 1}', name: 'Bản dịch ${i + 1}'),
+      );
+      final onlineController = ReaderController(
+        client: _FakeHttlvnClient(
+          shouldFail: false,
+          versionsResponse: onlineVersions,
+        ),
+        readerDb: readerDb,
+        readingStateService: readingStateService,
+        knowledgePackService: _FakeKnowledgePackService(),
+      );
+      addTearDown(onlineController.dispose);
+
+      await onlineController.initialize();
+      expect(
+        onlineController.versions.map((v) => v.code),
+        containsAll(onlineVersions.map((v) => v.code)),
+      );
+
+      final offlineController = ReaderController(
+        client: _FakeHttlvnClient(shouldFail: true),
+        readerDb: readerDb,
+        readingStateService: readingStateService,
+        knowledgePackService: _FakeKnowledgePackService(),
+      );
+      addTearDown(offlineController.dispose);
+
+      await offlineController.initialize();
+      expect(offlineController.versions, ReaderController.defaultVersions);
     },
   );
 }

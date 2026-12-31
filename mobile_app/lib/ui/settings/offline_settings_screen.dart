@@ -55,11 +55,13 @@ class _OfflineSettingsScreenState extends State<OfflineSettingsScreen> {
   double? _packDownloadProgress;
   String? _packMessage;
 
+  List<BibleVersion> _versions = List.of(ReaderController.defaultVersions);
   String _selectedVersion = ReaderController.defaultVersions.first.code;
   int _cachedChaptersCount = 0;
   List<BibleBook> _books = const [];
   String? _selectedBookSlug;
   bool _isFetchingBooks = false;
+  String? _offlineError;
   late DownloadProgress _downloadProgress;
   StreamSubscription<DownloadProgress>? _downloadSub;
 
@@ -109,7 +111,23 @@ class _OfflineSettingsScreenState extends State<OfflineSettingsScreen> {
       _packStatus = pack;
       _hasApiKey = hasKey;
     });
+    await _loadVersions();
     await _refreshVersionStats();
+  }
+
+  Future<void> _loadVersions() async {
+    try {
+      final fetched = await widget.httlvnClient.fetchVersions();
+      if (!mounted || fetched.isEmpty) return;
+      setState(() {
+        _versions = fetched;
+        if (!_versions.any((v) => v.code == _selectedVersion)) {
+          _selectedVersion = _versions.first.code;
+        }
+      });
+    } catch (_) {
+      // Offline or transient error: keep defaultVersions fallback.
+    }
   }
 
   Future<void> _refreshVersionStats() async {
@@ -219,7 +237,10 @@ class _OfflineSettingsScreenState extends State<OfflineSettingsScreen> {
 
   Future<List<BibleBook>> _ensureBooksForSelectedVersion() async {
     if (_books.isNotEmpty) return _books;
-    setState(() => _isFetchingBooks = true);
+    setState(() {
+      _isFetchingBooks = true;
+      _offlineError = null;
+    });
     try {
       final fetched = await widget.httlvnClient.fetchBooks(
         versionCode: _selectedVersion,
@@ -229,6 +250,14 @@ class _OfflineSettingsScreenState extends State<OfflineSettingsScreen> {
       }
       await _refreshVersionStats();
       return fetched;
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _offlineError =
+              'Không thể tải danh sách sách cho bản $_selectedVersion. Vui lòng kiểm tra kết nối mạng và thử lại.';
+        });
+      }
+      return const [];
     } finally {
       if (mounted) {
         setState(() => _isFetchingBooks = false);
@@ -432,7 +461,7 @@ class _OfflineSettingsScreenState extends State<OfflineSettingsScreen> {
                   child: DropdownButton<String>(
                     value: _selectedVersion,
                     isExpanded: true,
-                    items: ReaderController.defaultVersions
+                    items: _versions
                         .map(
                           (v) => DropdownMenuItem<String>(
                             value: v.code,
@@ -445,7 +474,10 @@ class _OfflineSettingsScreenState extends State<OfflineSettingsScreen> {
                         .toList(),
                     onChanged: (value) {
                       if (value != null && value != _selectedVersion) {
-                        setState(() => _selectedVersion = value);
+                        setState(() {
+                          _selectedVersion = value;
+                          _offlineError = null;
+                        });
                         _refreshVersionStats();
                       }
                     },
@@ -478,9 +510,19 @@ class _OfflineSettingsScreenState extends State<OfflineSettingsScreen> {
               LinearProgressIndicator(value: ratio.clamp(0.0, 1.0)),
               const SizedBox(height: 4),
               Text(
-                '${_downloadProgress.completed}/${_downloadProgress.total} chương'
+                '${_downloadProgress.versionCode}: ${_downloadProgress.completed}/${_downloadProgress.total} chương'
                 '${_downloadProgress.currentBookName != null ? ' • ${_downloadProgress.currentBookName}' : ''}',
                 style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
+            if (_offlineError != null) ...[
+              const SizedBox(height: 6),
+              Text(
+                _offlineError!,
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.error,
+                  fontSize: 12,
+                ),
               ),
             ],
             if (_downloadProgress.errorMessage != null &&

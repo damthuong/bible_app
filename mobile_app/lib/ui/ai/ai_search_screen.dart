@@ -178,10 +178,15 @@ class _AiSearchScreenState extends State<AiSearchScreen> {
           answerWithContext: widget.geminiClient.answerWithContext,
         );
       } else {
-        result = await widget.geminiClient.answerWithContext(
+        final fallback = await widget.geminiClient.answerWithContext(
           query,
           'Chưa cài đặt gói tri thức bible_knowledge.db. Đây là câu trả lời dự phòng chưa gắn ngữ cảnh GraphRAG đầy đủ.',
           apiKey,
+        );
+        result = fallback.copyWith(
+          answer:
+              '${fallback.answer}\n\n(Lưu ý: Cần cài đặt gói tri thức bible_knowledge.db để hiển thị trích dẫn Kinh Thánh đã xác thực có thể bấm mở.)',
+          citations: const [],
         );
       }
 

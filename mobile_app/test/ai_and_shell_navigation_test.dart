@@ -51,9 +51,10 @@ class _FakeApiKeyService extends ApiKeyService {
 }
 
 class _FakeGeminiClient extends GeminiClient {
-  _FakeGeminiClient({this.errorToThrow});
+  _FakeGeminiClient({this.errorToThrow, this.fallbackCitations = const []});
 
   final GeminiException? errorToThrow;
+  final List<AiCitation> fallbackCitations;
   String? lastVerifiedKey;
 
   @override
@@ -79,7 +80,7 @@ class _FakeGeminiClient extends GeminiClient {
     return AiAnswer(
       query: query,
       answer: 'Câu trả lời dự phòng cho: $query',
-      citations: const [],
+      citations: fallbackCitations,
       relatedEntities: const [],
       createdAt: DateTime.utc(2026, 12, 31),
     );
@@ -174,8 +175,24 @@ class _FakeGraphRagEngine extends GraphRagEngine {
 }
 
 class _FakeHttlvnClient extends HttlvnClient {
+  _FakeHttlvnClient({this.failFetchBooks = false, this.failFetchVersions = false});
+
+  final bool failFetchBooks;
+  final bool failFetchVersions;
+
+  @override
+  Future<List<BibleVersion>> fetchVersions() async {
+    if (failFetchVersions) throw Exception('Offline');
+    return const [
+      BibleVersion(code: 'VI1934', name: 'Truyền Thống 1934'),
+      BibleVersion(code: 'RVV11', name: 'Truyền Thống Hiệu Đính 2010'),
+      BibleVersion(code: 'BD2011', name: 'Bản Dịch 2011'),
+    ];
+  }
+
   @override
   Future<List<BibleBook>> fetchBooks({String versionCode = 'VI1934'}) async {
+    if (failFetchBooks) throw Exception('Network unreachable');
     return const [
       BibleBook(
         id: 1,
@@ -741,4 +758,103 @@ void main() {
     expect(find.text('Hỏi AI'), findsOneWidget);
     expect(find.text('Offline & Cài đặt'), findsOneWidget);
   });
+
+  testWidgets(
+    'AiSearchScreen fallback mode strips unverified citations when knowledge pack is missing',
+    (tester) async {
+      final apiKeyService = _FakeApiKeyService(initialKey: 'AIzaValidKey');
+      final geminiClient = _FakeGeminiClient(
+        fallbackCitations: const [
+          AiCitation(
+            bookSlug: 'gi',
+            chapter: 3,
+            verseStart: 16,
+            verseEnd: 16,
+            bookName: 'Giăng',
+            reason: 'Hallucinated ref without pack',
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AiSearchScreen(
+            apiKeyService: apiKeyService,
+            geminiClient: geminiClient,
+            knowledgePackService: _FakeKnowledgePackService(),
+            graphRagEngine: _FakeGraphRagEngine(),
+            readerDb: readerDb,
+            onJumpToCitation: (_) {},
+            onOpenOfflineSettings: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const Key('ai_query_field')),
+        'Đức tin là gì?',
+      );
+      await tester.tap(find.byKey(const Key('ai_submit_button')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.textContaining('Câu trả lời dự phòng cho: Đức tin là gì?'),
+        findsWidgets,
+      );
+      expect(
+        find.textContaining('Cần cài đặt gói tri thức bible_knowledge.db'),
+        findsWidgets,
+      );
+      expect(find.byKey(const Key('citation_card_0')), findsNothing);
+      expect(find.textContaining('Hallucinated ref without pack'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'OfflineSettingsScreen handles offline fetchBooks error gracefully with Vietnamese message',
+    (tester) async {
+      final httlvnClient = _FakeHttlvnClient(
+        failFetchBooks: true,
+        failFetchVersions: true,
+      );
+      final offlineManager = OfflineDownloadManager(
+        client: httlvnClient,
+        readerDb: readerDb,
+        delay: Duration.zero,
+      );
+      addTearDown(offlineManager.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: OfflineSettingsScreen(
+            knowledgePackService: _FakeKnowledgePackService(),
+            offlineDownloadManager: offlineManager,
+            apiKeyService: _FakeApiKeyService(),
+            geminiClient: _FakeGeminiClient(),
+            readerDb: readerDb,
+            httlvnClient: httlvnClient,
+            fontSize: 18.0,
+            themeMode: ThemeMode.system,
+            onFontSizeChanged: (_) {},
+            onThemeModeChanged: (_) {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.scrollUntilVisible(
+        find.text('Tải toàn bộ bản dịch'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.text('Tải toàn bộ bản dịch'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.textContaining('Không thể tải danh sách sách cho bản VI1934'),
+        findsOneWidget,
+      );
+    },
+  );
 }

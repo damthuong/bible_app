@@ -102,9 +102,29 @@ class ReaderController extends ChangeNotifier {
     await _loadChapter(saved, gen);
     if (gen != _loadGeneration || _disposed) return;
 
+    await _tryFetchVersions();
+    if (gen != _loadGeneration || _disposed) return;
+
     _isInitialized = true;
     _isLoading = false;
     _notify();
+  }
+
+  Future<void> _tryFetchVersions() async {
+    try {
+      final fetched = await _client.fetchVersions();
+      if (fetched.isNotEmpty && !_disposed) {
+        final seen = <String>{for (final v in fetched) v.code};
+        _versions = [
+          ...fetched,
+          for (final fallback in defaultVersions)
+            if (!seen.contains(fallback.code)) fallback,
+        ];
+        _ensureVersionPresent(_position.versionCode);
+      }
+    } catch (_) {
+      // Offline or transient failure: keep defaultVersions.
+    }
   }
 
   Future<void> jumpTo(
@@ -121,6 +141,7 @@ class ReaderController extends ChangeNotifier {
 
     final loadedSameChapter = _chapter != null &&
         _errorMessage == null &&
+        _offlineBanner == null &&
         _chapter!.versionCode == pos.versionCode &&
         _chapter!.bookSlug == pos.bookSlug &&
         _chapter!.chapter == pos.chapter;
