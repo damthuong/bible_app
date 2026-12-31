@@ -44,10 +44,26 @@ def _resolve_book_selection(books: str | None, all_books: bool) -> list[str] | N
     return _parse_books_option(books)
 
 
+def _load_dotenv_key(key_name: str = "GEMINI_API_KEY") -> str:
+    for candidate in (Path.cwd() / ".env", Path("knowledge_builder/.env")):
+        if not candidate.is_file():
+            continue
+        for raw_line in candidate.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            if k.strip() == key_name:
+                return v.strip().strip('"').strip("'")
+    return ""
+
+
 def _get_genai_client() -> genai.Client:
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip() or _load_dotenv_key()
     if not api_key:
-        raise typer.BadParameter("GEMINI_API_KEY environment variable is required.")
+        raise typer.BadParameter(
+            "GEMINI_API_KEY is required (set env var or paste it into .env)."
+        )
     return genai.Client(api_key=api_key)
 
 

@@ -541,3 +541,16 @@ def test_cli_build_aborts_nonzero_when_extract_kg_has_failures(tmp_path: Path, m
     assert "bible-kg build" in res.output
     assert called_downstream == []
     assert not (work_dir / "bible_knowledge.db").exists()
+
+
+def test_get_genai_client_loads_key_from_dotenv(tmp_path: Path, monkeypatch):
+    from bible_kg.cli import _get_genai_client
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text('GEMINI_API_KEY="AIzaTestFromDotenv"\n', encoding="utf-8")
+
+    captured: dict[str, str] = {}
+    monkeypatch.setattr("bible_kg.cli.genai.Client", lambda api_key: captured.setdefault("key", api_key))
+    _get_genai_client()
+    assert captured["key"] == "AIzaTestFromDotenv"
