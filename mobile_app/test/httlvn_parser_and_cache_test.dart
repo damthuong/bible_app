@@ -37,6 +37,24 @@ void main() {
       ]);
     });
 
+    test('parseVersions ignores non-root links such as /so-sanh-ban-dich', () {
+      const html = '''
+      <html><body>
+        <nav>
+          <a href="/so-sanh-ban-dich?v=VI1934">So Sánh</a>
+          <a href="https://kinhthanh.httlvn.org/?v=VI1934">Kinh Thánh 1925</a>
+          <a href="?v=RVV11">RVV11</a>
+        </nav>
+      </body></html>
+      ''';
+
+      final versions = HttlvnParser.parseVersions(html);
+      expect(versions, [
+        const BibleVersion(code: 'VI1934', name: 'Kinh Thánh 1925'),
+        const BibleVersion(code: 'RVV11', name: 'RVV11'),
+      ]);
+    });
+
     test('parseBooks extracts books, chapter counts, and OT/NT split', () {
       final buffer = StringBuffer('<html><body><ul>');
       // Generate 41 books (first 39 OT, remaining 2 NT)

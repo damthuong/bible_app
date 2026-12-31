@@ -23,7 +23,9 @@ class HttlvnParser {
     for (final anchor in doc.querySelectorAll('a[href]')) {
       final href = anchor.attributes['href'];
       if (href == null) continue;
-      final code = Uri.tryParse(href)?.queryParameters['v']?.trim();
+      final uri = Uri.tryParse(href);
+      if (uri == null || (uri.path.isNotEmpty && uri.path != '/')) continue;
+      final code = uri.queryParameters['v']?.trim();
       if (code == null || code.isEmpty || !seen.add(code)) continue;
       final label = _normalizeText(anchor.text);
       versions.add(
