@@ -133,3 +133,5 @@ jobs:
           files: |
             mobile_app/build/app/outputs/flutter-apk/app-release.apk
             KinhThanhAI-${{ steps.meta.outputs.tag }}.apk
+            knowledge_pack/bible_knowledge.db.gz
+            knowledge_pack/manifest.json

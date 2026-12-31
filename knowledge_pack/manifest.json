@@ -1,0 +1,13 @@
+{
+  "schema_version": "1",
+  "bible_version": "VI1934",
+  "sha256": "d372379d9696bebccd2fdcf3bab0839b971075a9ccd7014886aa07aba7186b6b",
+  "gz_sha256": "5a063457863ccb65685670a38e8d19c298d816562d25dc64c7b24d77a2fab147",
+  "size_bytes": 30117888,
+  "gz_size_bytes": 11198549,
+  "verse_count": 31081,
+  "passage_count": 4102,
+  "entity_count": 2649,
+  "built_at": "2026-12-31T13:54:23.408927+00:00",
+  "download_url": "https://github.com/damthuong/bible_app/releases/latest/download/bible_knowledge.db.gz"
+}
